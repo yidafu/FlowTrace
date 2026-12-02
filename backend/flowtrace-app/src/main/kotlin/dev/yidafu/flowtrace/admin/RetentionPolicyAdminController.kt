@@ -1,7 +1,7 @@
 package dev.yidafu.flowtrace.admin
 
 import dev.yidafu.flowtrace.admin.dto.UpsertRetentionPolicyRequest
-import org.springframework.http.ResponseEntity
+import dev.yidafu.flowtrace.shared.web.ApiResult
 import org.springframework.web.bind.annotation.GetMapping
 import org.springframework.web.bind.annotation.PutMapping
 import org.springframework.web.bind.annotation.RequestBody
@@ -19,11 +19,11 @@ import org.springframework.web.bind.annotation.RestController
 class RetentionPolicyAdminController {
     /** 保留策略查询：GET /v1/admin/retention-policies */
     @GetMapping
-    fun listPolicies(): ResponseEntity<Void> = TODO("待实现：保留策略列表查询")
+    fun listPolicies(): ApiResult<Unit> = TODO("待实现：保留策略列表查询")
 
     /** 保留策略更新：PUT /v1/admin/retention-policies（GET/PUT 同 body 结构）。 */
     @PutMapping
     fun upsertPolicy(
         @RequestBody request: UpsertRetentionPolicyRequest,
-    ): ResponseEntity<Void> = TODO("待实现：保留策略创建/更新")
+    ): ApiResult<Unit> = TODO("待实现：保留策略创建/更新")
 }
