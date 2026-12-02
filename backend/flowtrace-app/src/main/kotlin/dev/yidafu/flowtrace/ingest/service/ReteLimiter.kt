@@ -26,6 +26,18 @@ class ReteLimiter(
     private val metrics: UploadMetrics,
 ) {
     /**
+     * 限流判定结果：放行与否 + 扣减本批后的分钟点数占比。
+     *
+     * [pointsRatio] 是 04 §2.3 动态调速的输入（≥70% → 60s、≥90% → 120s）——占比在 check 里
+     * 已经算出来（INCR 的返回值），不必为调速再加一次 Redis 读。未走点数扣减的路径
+     * （空批 / 批数超限被拒）给 0.0：调速回落到 base 档，429 路径由调用方独立下发 300。
+     */
+    data class CheckResult(
+        val allowed: Boolean,
+        val pointsRatio: Double,
+    )
+
+    /**
      * 判定本批是否放行，**同时消耗配额**（不是纯查询，重复调用会重复计数）。
      *
      * 顺序即语义：先扣批数、再扣点数。批数已超限时直接返回 false 且**不再累计点数**——
@@ -33,13 +45,12 @@ class ReteLimiter(
      *
      * @param pointCount 批内点数（已过 upload 的字段校验）；<= 0（空批）短路放行，
      *   因为 [FlowtraceCache.incrementBy] 要求步长为正
-     * @return true = 放行；false = 超限，调用方回 429 + Retry-After
      */
     fun check(
         deviceId: String,
         channel: Channel,
         pointCount: Int,
-    ): Boolean {
+    ): CheckResult {
         val batchLimit =
             when (channel) {
                 Channel.CHANNEL_BACKFILL -> props.limitBatchPerMinBf
@@ -49,18 +60,19 @@ class ReteLimiter(
         if (batchLimit < batchCount) {
             // 指标只记「被拒」，不记 deviceId：设备维度的时间序列会无限膨胀（07 §4 标签纪律）
             metrics.rateLimited(channel.name)
-            return false
+            return CheckResult(allowed = false, pointsRatio = 0.0)
         }
         // 空批不占点数额度：incrementBy 要求步长为正，先短路
         if (pointCount <= 0) {
-            return true
+            return CheckResult(allowed = true, pointsRatio = 0.0)
         }
         val nextPointCount = cache.incrementBy(RATE_LIMIT_POINT_COUNT + deviceId, pointCount.toLong(), WINDOW)
+        val pointsRatio = nextPointCount.toDouble() / props.limitPointsPerMin
         if (props.limitPointsPerMin < nextPointCount) {
             metrics.rateLimited(channel.name)
-            return false
+            return CheckResult(allowed = false, pointsRatio = pointsRatio)
         }
-        return true
+        return CheckResult(allowed = true, pointsRatio = pointsRatio)
     }
 
     companion object {

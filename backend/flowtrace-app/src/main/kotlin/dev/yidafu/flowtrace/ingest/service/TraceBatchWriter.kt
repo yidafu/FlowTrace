@@ -1,6 +1,7 @@
 package dev.yidafu.flowtrace.ingest.service
 
 import dev.yidafu.flowtrace.ingest.config.UploadAsyncConfig
+import dev.yidafu.flowtrace.shared.cache.TombstoneStore
 import dev.yidafu.flowtrace.shared.persistence.repository.TraceBatchRepository
 import dev.yidafu.flowtrace.shared.persistence.repository.TraceBatchRow
 import jakarta.annotation.PreDestroy
@@ -35,6 +36,7 @@ import org.springframework.stereotype.Component
 @Component
 class TraceBatchWriter(
     private val batchRepository: TraceBatchRepository,
+    private val tombstone: TombstoneStore,
     @Qualifier(UploadAsyncConfig.WRITER_DISPATCHER) dispatcher: CoroutineDispatcher,
 ) {
     private val log = LoggerFactory.getLogger(javaClass)
@@ -67,6 +69,13 @@ class TraceBatchWriter(
     }
 
     private fun persist(row: TraceBatchRow) {
+        // 墓碑检查在消费侧（不给请求线程加 RTT）：删除作业已删掉该用户的台账，作业执行窗口与
+        // 墓碑 TTL 内到达的批不能把台账行写回来（03 §10 删除矩阵）。Kafka 里的批由 processor
+        // 的墓碑检查丢弃，这里保证 ingest 侧旁路不再复活台账行。
+        if (tombstone.has(row.userId)) {
+            log.info("用户已被删除（墓碑命中），跳过台账落库 batchId={} deviceId={}", row.batchId, row.deviceId)
+            return
+        }
         try {
             val inserted = batchRepository.insertIfAbsent(row)
             log.debug(

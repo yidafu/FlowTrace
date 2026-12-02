@@ -2,6 +2,7 @@ package dev.yidafu.flowtrace.ingest.service
 
 import com.github.benmanes.caffeine.cache.Cache
 import com.github.benmanes.caffeine.cache.Caffeine
+import dev.yidafu.flowtrace.shared.cache.DeviceStatusCache
 import dev.yidafu.flowtrace.shared.model.DeviceStatus
 import dev.yidafu.flowtrace.shared.persistence.repository.DeviceRepository
 import org.springframework.stereotype.Component
@@ -26,7 +27,7 @@ import java.time.Duration
 @Component
 class DeviceVersionService(
     private val deviceRepository: DeviceRepository,
-) {
+) : DeviceStatusCache {
     private val cache: Cache<String, DeviceStatus> =
         Caffeine
             .newBuilder()
@@ -71,8 +72,8 @@ class DeviceVersionService(
         return status
     }
 
-    /** 主动失效（admin 改状态后调用）：本进程立即生效，其他实例等 TTL 过期。 */
-    fun invalidate(deviceId: String) {
+    /** 主动失效（admin 改状态后经 [DeviceStatusCache] 调用）：本进程立即生效，其他实例等 TTL 过期。 */
+    override fun invalidate(deviceId: String) {
         cache.invalidate(deviceId)
     }
 

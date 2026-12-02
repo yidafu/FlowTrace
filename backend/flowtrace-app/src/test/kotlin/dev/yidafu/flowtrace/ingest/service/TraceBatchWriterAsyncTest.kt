@@ -1,11 +1,13 @@
 package dev.yidafu.flowtrace.ingest.service
 
 import dev.yidafu.flowtrace.ingest.config.UploadAsyncConfig
+import dev.yidafu.flowtrace.shared.cache.TombstoneStore
 import dev.yidafu.flowtrace.shared.model.Channel
 import dev.yidafu.flowtrace.shared.model.TraceBatchStatus
 import dev.yidafu.flowtrace.shared.persistence.repository.TraceBatchRepository
 import dev.yidafu.flowtrace.shared.persistence.repository.TraceBatchRow
 import kotlinx.coroutines.asCoroutineDispatcher
+import java.time.Duration
 import java.time.Instant
 import java.util.UUID
 import java.util.concurrent.CountDownLatch
@@ -119,7 +121,7 @@ class TraceBatchWriterAsyncTest {
         block: (TraceBatchWriter) -> Unit,
     ) {
         val dispatcher = UploadAsyncConfig.traceBatchWriterThreadPool().asCoroutineDispatcher()
-        val writer = TraceBatchWriter(repository, dispatcher)
+        val writer = TraceBatchWriter(repository, NeverTombstone(), dispatcher)
         try {
             block(writer)
         } finally {
@@ -145,5 +147,18 @@ class TraceBatchWriterAsyncTest {
             platform = "android",
             status = TraceBatchStatus.ACCEPTED,
         )
+    }
+
+    /** 墓碑替身：本文件不覆盖删除流，永远「无墓碑」（墓碑命中路径由删除作业侧测试覆盖）。 */
+    private class NeverTombstone : TombstoneStore {
+        override fun has(userId: String): Boolean = false
+
+        override fun filterTombstoned(userIds: Collection<String>): Set<String> = emptySet()
+
+        override fun mark(
+            userId: String,
+            jobId: String,
+            ttl: Duration,
+        ) = Unit
     }
 }

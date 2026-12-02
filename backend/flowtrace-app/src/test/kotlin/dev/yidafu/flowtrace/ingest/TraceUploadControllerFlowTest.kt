@@ -4,11 +4,15 @@ import dev.yidafu.flowtrace.ingest.config.UploadProperties
 import dev.yidafu.flowtrace.ingest.dto.UploadBatchResponse
 import dev.yidafu.flowtrace.ingest.metrics.UploadMetrics
 import dev.yidafu.flowtrace.ingest.service.DeviceVersionService
+import dev.yidafu.flowtrace.ingest.service.LatestPositionWriter
 import dev.yidafu.flowtrace.ingest.service.ReteLimiter
 import dev.yidafu.flowtrace.ingest.service.TraceBatchWriter
 import dev.yidafu.flowtrace.internal.v1.TraceMessage
 import dev.yidafu.flowtrace.shared.cache.FlowtraceCache
 import dev.yidafu.flowtrace.shared.cache.IdempotencyGate
+import dev.yidafu.flowtrace.shared.cache.LatestPosition
+import dev.yidafu.flowtrace.shared.cache.LatestPositionStore
+import dev.yidafu.flowtrace.shared.cache.TombstoneStore
 import dev.yidafu.flowtrace.shared.messaging.TraceBatchProducer
 import dev.yidafu.flowtrace.shared.model.Channel
 import dev.yidafu.flowtrace.shared.model.DeviceStatus
@@ -16,7 +20,7 @@ import dev.yidafu.flowtrace.shared.model.TraceBatchStatus
 import dev.yidafu.flowtrace.shared.persistence.repository.DeviceRepository
 import dev.yidafu.flowtrace.shared.persistence.repository.TraceBatchRepository
 import dev.yidafu.flowtrace.shared.persistence.repository.TraceBatchRow
-import dev.yidafu.flowtrace.shared.web.ApiErrorResponse
+import dev.yidafu.flowtrace.shared.web.ApiResponse
 import dev.yidafu.flowtrace.v1.GeoBase
 import dev.yidafu.flowtrace.v1.LocationSource
 import dev.yidafu.flowtrace.v1.SdkInfo
@@ -50,6 +54,7 @@ class TraceUploadControllerFlowTest {
     private val deviceService = RecordingDeviceService()
     private val limiter = RecordingLimiter()
     private val writer = RecordingWriter()
+    private val positionWriter = RecordingPositionWriter()
     private val gate = RecordingGate()
 
     /** 指标用内存 registry：既有真实实现，又能断言「这个分支到底记了什么」。 */
@@ -59,7 +64,7 @@ class TraceUploadControllerFlowTest {
     private val producer: TraceBatchProducer = Mockito.mock(TraceBatchProducer::class.java)
 
     private fun controller(props: UploadProperties = UploadProperties()) =
-        TraceUploadController(deviceService, producer, limiter, props, writer, gate, metrics)
+        TraceUploadController(deviceService, producer, limiter, props, writer, positionWriter, gate, metrics)
 
     /** 幂等闸门替身：记录占用/回滚，`duplicate=true` 时模拟重复批。 */
     private class RecordingGate : IdempotencyGate {
@@ -82,7 +87,7 @@ class TraceUploadControllerFlowTest {
         val response = controller().uploadBatch(request(emptyList()))
 
         assertEquals(HttpStatus.OK, response.statusCode)
-        assertEquals(0, (response.body as UploadBatchResponse).accepted)
+        assertEquals(0, ((response.body as ApiResponse<*>).data as UploadBatchResponse).accepted)
         assertEquals(0, deviceService.registerCalls, "空批不该触发设备注册")
         assertEquals(1, deviceService.getStatusCalls, "入口仍需做只读状态检查")
         assertEquals(emptyList(), limiter.calls, "空批不占限流额度")
@@ -131,8 +136,44 @@ class TraceUploadControllerFlowTest {
         val response = controller().uploadBatch(request(listOf(delta(0), delta(1_000))))
 
         assertEquals(HttpStatus.OK, response.statusCode)
-        assertEquals(2, (response.body as UploadBatchResponse).accepted, "Kafka 已确认，点数照常回给端侧")
+        assertEquals(2, ((response.body as ApiResponse<*>).data as UploadBatchResponse).accepted, "Kafka 已确认，点数照常回给端侧")
         assertTrue(writer.rows.isEmpty())
+    }
+
+    @Test
+    fun `成功受理后投递批内最新点作为实时位置`() {
+        // Delta 是增量：累计 0 / 1000 / 1500，末点绝对时间 = base + 1500；lat 累计 0 / +10 / +30
+        val points = listOf(delta(0), delta(1_000, dLat = 10), delta(500, dLat = 20))
+
+        controller().uploadBatch(request(points))
+
+        val position = positionWriter.positions.single()
+        assertEquals("u-1", position.userId)
+        assertEquals("dev-1", position.deviceId)
+        assertEquals(BASE_TS_MS + 1_500, position.tsMs, "必须取批内 ts 最大的点，不是批头基准")
+        assertEquals(390_000_000 + 30, position.latQ, "坐标取解码后的绝对值，不是批头原值")
+        assertEquals(null, position.speedMps, "proto 里 0 是缺省，落 Redis 要转成 null")
+        assertEquals(null, position.bearingDeg)
+        assertTrue(position.updatedAtMs >= BASE_TS_MS, "updatedAtMs 是服务端接收时刻（在线索引 score / stale 判定基准）")
+    }
+
+    @Test
+    fun `位置队列满只丢位置 上报仍返回 200`() {
+        positionWriter.accept = false
+
+        val response = controller().uploadBatch(request(listOf(delta(0))))
+
+        assertEquals(HttpStatus.OK, response.statusCode, "位置是派生数据，队列满不能反压受理")
+        assertTrue(positionWriter.positions.isEmpty())
+    }
+
+    @Test
+    fun `重复批不投递实时位置`() {
+        gate.duplicate = true
+
+        controller().uploadBatch(request(listOf(delta(0))))
+
+        assertTrue(positionWriter.positions.isEmpty(), "幂等命中说明这批早就投影过，重复投影只会把位置推回旧批")
     }
 
     @Test
@@ -141,12 +182,13 @@ class TraceUploadControllerFlowTest {
 
         val ex =
             assertFails {
-                TraceUploadController(deviceService, failing, limiter, UploadProperties(), writer, gate, metrics)
+                TraceUploadController(deviceService, failing, limiter, UploadProperties(), writer, positionWriter, gate, metrics)
                     .uploadBatch(request(listOf(delta(0))))
             }
 
         assertTrue(errorChain(ex).any { it.message?.contains("kafka down") == true }, "原始异常不能被吞：${errorChain(ex)}")
         assertTrue(writer.rows.isEmpty(), "Kafka 未确认就不能写『已接收』台账")
+        assertTrue(positionWriter.positions.isEmpty(), "Kafka 未确认说明这批没进主链路，位置不能超前于入库")
         assertEquals(listOf(BATCH_ID), gate.released, "Kafka 失败必须回滚幂等占位，否则端侧重试会被当成重复批（D19）")
     }
 
@@ -157,7 +199,7 @@ class TraceUploadControllerFlowTest {
         val response = controller().uploadBatch(request(listOf(delta(0), delta(1_000))))
 
         assertEquals(HttpStatus.OK, response.statusCode)
-        val body = response.body as UploadBatchResponse
+        val body = (response.body as ApiResponse<*>).data as UploadBatchResponse
         assertTrue(body.deduplicated, "命中幂等要明确告诉 SDK 这是重复批")
         assertEquals(0, body.accepted, "未写 Kafka 就不该回报点数")
         assertTrue(producerInvocations().isEmpty(), "重复批不能重复写 Kafka")
@@ -181,7 +223,7 @@ class TraceUploadControllerFlowTest {
         val response = controller().uploadBatch(request(listOf(delta(0)), batchId = "b-1"))
 
         assertEquals(HttpStatus.UNPROCESSABLE_ENTITY, response.statusCode)
-        assertEquals("PROTOCOL_ERROR", (response.body as ApiErrorResponse).error.code)
+        assertEquals("PROTOCOL_ERROR", (response.body as ApiResponse<*>).code)
         assertEquals(0, deviceService.getStatusCalls, "非法 batchId 不该触发状态回源")
         assertEquals(0, deviceService.registerCalls)
         assertEquals(emptyList(), limiter.calls)
@@ -194,7 +236,7 @@ class TraceUploadControllerFlowTest {
         val response = controller().uploadBatch(request(listOf(delta(0))))
 
         assertEquals(HttpStatus.FORBIDDEN, response.statusCode)
-        assertEquals("DEVICE_DISABLED", (response.body as ApiErrorResponse).error.code)
+        assertEquals("DEVICE_DISABLED", (response.body as ApiResponse<*>).code)
         assertTrue(producerInvocations().isEmpty())
         assertEquals(emptyList(), limiter.calls, "拒收请求不该占限流额度")
         assertTrue(writer.rows.isEmpty())
@@ -252,17 +294,17 @@ class TraceUploadControllerFlowTest {
         listOf("1.1.0", "0.9.0", "").forEach { version ->
             val response = controller().uploadBatch(request(listOf(delta(0)), sdkVersion = version))
             assertEquals(HttpStatus.BAD_REQUEST, response.statusCode, "$version 应拒绝")
-            assertEquals("PROTOCOL_ERROR", (response.body as ApiErrorResponse).error.code)
+            assertEquals("PROTOCOL_ERROR", (response.body as ApiResponse<*>).code)
         }
     }
 
     @Test
     fun `下发间隔被钳制到 10 至 300 秒`() {
         val tooSmall = controller(UploadProperties().apply { intervalBaseSec = 5 }).uploadBatch(request(emptyList()))
-        assertEquals(10, (tooSmall.body as UploadBatchResponse).nextUploadIntervalSec)
+        assertEquals(10, ((tooSmall.body as ApiResponse<*>).data as UploadBatchResponse).nextUploadIntervalSec)
 
         val tooLarge = controller(UploadProperties().apply { intervalBaseSec = 1_000 }).uploadBatch(request(emptyList()))
-        assertEquals(300, (tooLarge.body as UploadBatchResponse).nextUploadIntervalSec)
+        assertEquals(300, ((tooLarge.body as ApiResponse<*>).data as UploadBatchResponse).nextUploadIntervalSec)
     }
 
     @Test
@@ -275,7 +317,7 @@ class TraceUploadControllerFlowTest {
 
         assertEquals(HttpStatus.TOO_MANY_REQUESTS, response.statusCode)
         assertEquals("300", response.headers.getFirst("Retry-After"))
-        assertEquals(300L, (response.body as ApiErrorResponse).error.retryAfterSec)
+        assertEquals(300L, (response.body as ApiResponse<*>).retryAfterSec)
     }
 
     // ------------------------------------------------------------------ 测试脚手架
@@ -378,14 +420,14 @@ class TraceUploadControllerFlowTest {
             deviceId: String,
             channel: ProtoChannel,
             pointCount: Int,
-        ): Boolean {
+        ): ReteLimiter.CheckResult {
             calls += Call(deviceId, channel, pointCount)
-            return allow
+            return ReteLimiter.CheckResult(allowed = allow, pointsRatio = 0.0)
         }
     }
 
     /** 台账写入替身：`accept=false` 模拟队列满/停机（`submit` 返回 false）。 */
-    private class RecordingWriter : TraceBatchWriter(TraceBatchRepository(), Dispatchers.Unconfined) {
+    private class RecordingWriter : TraceBatchWriter(TraceBatchRepository(), NeverTombstone(), Dispatchers.Unconfined) {
         val rows = mutableListOf<TraceBatchRow>()
         var accept: Boolean = true
 
@@ -394,6 +436,54 @@ class TraceUploadControllerFlowTest {
             rows += row
             return true
         }
+    }
+
+    /**
+     * 实时位置写入替身：`submit` 被覆盖，基类的队列与消费者协程不会被用到（同 [RecordingWriter] 的做法），
+     * 所以存储传一个「被调用即失败」的替身——真被调用说明控制器绕过了 writer 直接写 Redis。
+     */
+    private class RecordingPositionWriter :
+        LatestPositionWriter(
+            ForbiddenPositionStore(),
+            NeverTombstone(),
+            UploadProperties(),
+            UploadMetrics(SimpleMeterRegistry()),
+            Dispatchers.Unconfined,
+        ) {
+        val positions = mutableListOf<LatestPosition>()
+        var accept: Boolean = true
+
+        override fun submit(position: LatestPosition): Boolean {
+            if (!accept) return false
+            positions += position
+            return true
+        }
+    }
+
+    private class ForbiddenPositionStore : LatestPositionStore {
+        override fun writeIfNewer(
+            position: LatestPosition,
+            ttlSec: Long,
+        ): Boolean = throw UnsupportedOperationException("控制器不应直接写 Redis，必须经 LatestPositionWriter 的队列")
+
+        override fun find(userId: String): LatestPosition? = null
+
+        override fun findAll(userIds: Collection<String>): Map<String, LatestPosition> = emptyMap()
+
+        override fun deleteUser(userId: String) = Unit
+    }
+
+    /** 墓碑替身：本文件不含删除作业流，永远「无墓碑」，旁路写入走正常路径。 */
+    private class NeverTombstone : TombstoneStore {
+        override fun has(userId: String): Boolean = false
+
+        override fun filterTombstoned(userIds: Collection<String>): Set<String> = emptySet()
+
+        override fun mark(
+            userId: String,
+            jobId: String,
+            ttl: Duration,
+        ) = Unit
     }
 
     private class InMemoryCache : FlowtraceCache {

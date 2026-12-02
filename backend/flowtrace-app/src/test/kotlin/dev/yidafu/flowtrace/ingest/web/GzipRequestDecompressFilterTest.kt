@@ -1,8 +1,11 @@
 package dev.yidafu.flowtrace.ingest.web
 
+import dev.yidafu.flowtrace.ingest.config.UploadProperties
+import dev.yidafu.flowtrace.shared.web.BodySizeLimitException
 import jakarta.servlet.FilterChain
 import jakarta.servlet.ServletInputStream
 import jakarta.servlet.http.HttpServletRequest
+import org.springframework.http.HttpStatus
 import org.springframework.mock.web.MockHttpServletRequest
 import org.springframework.mock.web.MockHttpServletResponse
 import java.io.ByteArrayOutputStream
@@ -10,6 +13,7 @@ import java.util.zip.GZIPOutputStream
 import kotlin.test.Test
 import kotlin.test.assertContentEquals
 import kotlin.test.assertEquals
+import kotlin.test.assertFailsWith
 import kotlin.test.assertFalse
 import kotlin.test.assertTrue
 
@@ -21,7 +25,7 @@ import kotlin.test.assertTrue
  * 非 gzip 请求必须原样透传——包括调试用的 `application/json` 明文上报。
  */
 class GzipRequestDecompressFilterTest {
-    private val filter = GzipRequestDecompressFilter()
+    private val filter = GzipRequestDecompressFilter(UploadProperties())
 
     @Test
     fun `Content-Encoding gzip 时请求体被透明解压`() {
@@ -82,6 +86,41 @@ class GzipRequestDecompressFilterTest {
 
         assertContentEquals(plain, captured.body)
         assertFalse(captured.body.contentEquals(compressed), "下游拿到的不能是压缩字节")
+    }
+
+    @Test
+    fun `解压后超过 gunzip 上限抛 BodySizeLimitException`() {
+        // 压缩体本身很小（远低于 payload 上限），但解压后超出 gunzip-max-bytes——压缩炸弹路径
+        val tiny = UploadProperties().apply { gunzipMaxBytes = 8 }
+        val bombFilter = GzipRequestDecompressFilter(tiny)
+        val request =
+            MockHttpServletRequest("POST", PATH).apply {
+                addHeader("Content-Encoding", "gzip")
+                contentType = "application/x-protobuf"
+                setContent(gzip(PLAIN_BODY.toByteArray())) // PLAIN_BODY 远大于 8 字节
+            }
+        val response = MockHttpServletResponse()
+
+        assertFailsWith<BodySizeLimitException> {
+            bombFilter.doFilter(request, response, FilterChain { req, _ -> (req as HttpServletRequest).inputStream.readBytes() })
+        }
+    }
+
+    @Test
+    fun `压缩体超过 payload 上限直接 413（Content-Length 快速拒绝）`() {
+        val tiny = UploadProperties().apply { payloadMaxBytes = 8 }
+        val quickFilter = GzipRequestDecompressFilter(tiny)
+        val request =
+            MockHttpServletRequest("POST", PATH).apply {
+                addHeader("Content-Encoding", "gzip")
+                setContent(gzip(PLAIN_BODY.toByteArray())) // 压缩后仍 > 8 字节
+            }
+        val response = MockHttpServletResponse()
+
+        quickFilter.doFilter(request, response, FilterChain { _, _ -> throw AssertionError("不应放行到下游") })
+
+        assertEquals(HttpStatus.CONTENT_TOO_LARGE.value(), response.status, "Content-Length 已知时应在过滤器层直接拒")
+        assertTrue(response.contentAsString.contains("PAYLOAD_TOO_LARGE"), "响应体是统一信封（code=PAYLOAD_TOO_LARGE）")
     }
 
     private fun capture(request: MockHttpServletRequest): Captured {

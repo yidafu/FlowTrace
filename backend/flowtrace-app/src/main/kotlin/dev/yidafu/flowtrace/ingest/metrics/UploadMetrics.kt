@@ -51,6 +51,22 @@ class UploadMetrics(
     }
 
     /**
+     * `ft_position_writes_total{result}`：实时位置投影（ingest 侧异步写 Redis，06 §4 / D20）的结果分布。
+     *
+     * 五类 `result`（由 `LatestPositionWriter` 给出，语义见该类注释）：
+     * - `updated`：真的刷新了位置（`writeIfNewer` 命中，只有这一档会在 Redis 里留痕）；
+     * - `skipped`：旧批被 ts 比较拒掉（补传通道的常态，**不是异常**，占比高说明端侧在补历史）；
+     * - `failed`：Redis 异常，本次更新丢弃（下一次上报自愈）；
+     * - `dropped`：队列满/停机，未入队就丢；
+     * - `tombstoned`：用户已删除（墓碑命中）的有意丢弃，**不算故障**。
+     *
+     * 告警只看 `failed`/`dropped` 两档的 `rate()`；`skipped` 混进来会把「丢失」的观感放大成误报。
+     */
+    fun positionWrite(result: String) {
+        registry.counter(METRIC_POSITION_WRITES, TAG_RESULT, result).increment()
+    }
+
+    /**
      * `ft_upload_duration_seconds`：一批**成功受理**（已写 Kafka）的端到端处理耗时（07 §4，p99 > 100ms → P2）。
      *
      * 口径两点：
@@ -83,6 +99,7 @@ class UploadMetrics(
         const val METRIC_DUP_BATCHES = "ft.upload.dup.batches"
         const val METRIC_KAFKA_SEND_FAILURES = "ft.kafka.send.failures"
         const val METRIC_RATELIMIT_HITS = "ft.ratelimit.hits"
+        const val METRIC_POSITION_WRITES = "ft.position.writes"
 
         /** 与 07 §4 的 p99 > 100ms 告警、application.yaml 里 http.server.requests 的 SLO 同口径。 */
         val SLO_50MS: Duration = Duration.ofMillis(50)
@@ -92,6 +109,7 @@ class UploadMetrics(
 
         const val TAG_CODE = "code"
         const val TAG_CHANNEL = "channel"
+        const val TAG_RESULT = "result"
 
         /** 与 04 §1.4 错误码并列展示，但表示成功。 */
         const val CODE_OK = "OK"

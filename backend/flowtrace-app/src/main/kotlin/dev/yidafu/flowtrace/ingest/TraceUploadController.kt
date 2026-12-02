@@ -4,10 +4,12 @@ import dev.yidafu.flowtrace.ingest.config.UploadProperties
 import dev.yidafu.flowtrace.ingest.dto.UploadBatchResponse
 import dev.yidafu.flowtrace.ingest.metrics.UploadMetrics
 import dev.yidafu.flowtrace.ingest.service.DeviceVersionService
+import dev.yidafu.flowtrace.ingest.service.LatestPositionWriter
 import dev.yidafu.flowtrace.ingest.service.ReteLimiter
 import dev.yidafu.flowtrace.ingest.service.TraceBatchWriter
 import dev.yidafu.flowtrace.internal.v1.TraceMessage
 import dev.yidafu.flowtrace.shared.cache.IdempotencyGate
+import dev.yidafu.flowtrace.shared.cache.LatestPosition
 import dev.yidafu.flowtrace.shared.messaging.TraceBatchProducer
 import dev.yidafu.flowtrace.shared.model.Channel
 import dev.yidafu.flowtrace.shared.model.DeviceStatus
@@ -19,12 +21,14 @@ import dev.yidafu.flowtrace.shared.protocol.validation.ValidationCode
 import dev.yidafu.flowtrace.shared.protocol.validation.ValidationConfig
 import dev.yidafu.flowtrace.shared.protocol.validation.ValidationFailure
 import dev.yidafu.flowtrace.shared.web.ApiErrorCode
+import dev.yidafu.flowtrace.shared.web.ApiResult
 import dev.yidafu.flowtrace.shared.web.apiError
+import dev.yidafu.flowtrace.shared.web.apiOk
+import dev.yidafu.flowtrace.v1.TraceBatchHeader
 import dev.yidafu.flowtrace.v1.TraceBatchRequest
 import org.slf4j.LoggerFactory
 import org.springframework.http.HttpHeaders
 import org.springframework.http.HttpStatus
-import org.springframework.http.ResponseEntity
 import org.springframework.web.bind.annotation.PostMapping
 import org.springframework.web.bind.annotation.RequestBody
 import org.springframework.web.bind.annotation.RequestMapping
@@ -42,14 +46,15 @@ import java.util.UUID
  * 传输层 gzip（Content-Encoding: gzip）由 GzipRequestDecompressFilter 透明解压。
  *
  * 处理链严格按 06 §2.2：batchId → 设备状态 → 空批 → SDK 版本 → **解码 → 字段校验 → 限流 → 折叠
- * → 幂等 → Kafka → 异步台账 → 响应**。
+ * → 幂等 → Kafka → 异步旁路（台账 + 实时位置）→ 响应**。
  *
  * 顺序上有两处容易搞反、且都被 D18 钉死：
  * - **校验在限流之前**：非法请求不该消耗配额（否则一台发脏数据的设备会在 60s 内把自己的
  *   合法上报也一起锁死）；
  * - **幂等在 Kafka 之前**：占位是「本批由我投递」的承诺，先写 Kafka 再占位等于没有幂等。
  *
- * 响应：200 = [UploadBatchResponse]；4xx/5xx = 统一错误体（04 §1.4，[apiError]），故返回类型为 `ResponseEntity<Any>`。
+ * 响应：统一信封 `ApiResponse<UploadBatchResponse>`（04 §1.4）：成功 `code=OK`、业务字段在 `data`；
+ * 失败 `code` 为错误码、`data=null`，故返回类型为 `ApiResult<UploadBatchResponse>`。
  *
  * 日志断点（07 §5 口径：只带 ID 与计数，**不出坐标**）：
  * - INFO「upload 批次接收完成」：正常路径每批一行，带 batchId/deviceId/accepted/costMs/nextUploadIntervalSec；
@@ -68,6 +73,7 @@ class TraceUploadController(
     private val retaLimiter: ReteLimiter,
     private val uploadProperties: UploadProperties,
     private val batchWriter: TraceBatchWriter,
+    private val latestPositionWriter: LatestPositionWriter,
     private val idempotencyGate: IdempotencyGate,
     private val metrics: UploadMetrics,
 ) {
@@ -89,7 +95,19 @@ class TraceUploadController(
     @PostMapping("/batch")
     fun uploadBatch(
         @RequestBody batch: TraceBatchRequest,
-    ): ResponseEntity<Any> {
+    ): ApiResult<UploadBatchResponse> =
+        try {
+            doUploadBatch(batch)
+        } catch (ex: Exception) {
+            // 基础设施异常（Redis/PG 等）不经任何显式出口，直落 GlobalExceptionHandler——这里兜底
+            // 计数，保证 07 §4「5xx 占比」告警的分母 ft_upload_requests_total 覆盖**所有** 5xx，
+            // 不会恰好在基础设施故障（Redis 抖动 / 连接池耗尽）上失聪。Kafka 发送失败也落到这里
+            // 统一计 INTERNAL（业务维度由 kafkaSendFailure 单独承担），避免双计。
+            metrics.request(ApiErrorCode.INTERNAL)
+            throw ex
+        }
+
+    private fun doUploadBatch(batch: TraceBatchRequest): ApiResult<UploadBatchResponse> {
         val receivedTsMs = System.currentTimeMillis()
         // 单调时钟：耗时要抗 NTP 回拨，不能用 wall clock 相减（receivedTsMs 只用于协议回填与日志）
         val startedNs = System.nanoTime()
@@ -132,7 +150,7 @@ class TraceUploadController(
         // 空批（端侧心跳/队列为空）：直接成功返回，不占限流额度、不写 Kafka
         if (batch.pointsCount == 0) {
             log.debug("upload 空批直接返回 batchId={} deviceId={}", header.batchId, did)
-            return ResponseEntity.ok(response(header.batchId, accepted = 0, serverTsMs = receivedTsMs))
+            return apiOk(response(header.batchId, accepted = 0, serverTsMs = receivedTsMs))
         }
         if (!isSupportedSdkVersion(header.sdk.sdkVersion)) {
             log.warn(
@@ -186,8 +204,10 @@ class TraceUploadController(
             registeredStatus,
         )
 
-        // 限流（06 §2.2 第 5 步 / D18）：在解码 + 校验之后按通道精确计数，非法请求不消耗配额
-        if (!retaLimiter.check(did, header.channel, decoded.rawCount)) {
+        // 限流（06 §2.2 第 5 步 / D18）：在解码 + 校验之后按通道精确计数，非法请求不消耗配额；
+        // 返回的分钟点数占比是动态调速（04 §2.3）的输入
+        val limitResult = retaLimiter.check(did, header.channel, decoded.rawCount)
+        if (!limitResult.allowed) {
             val limitedIntervalSec = uploadProperties.clamp(uploadProperties.intervalLimitedSec)
             log.warn(
                 "upload 限流拒绝 batchId={} deviceId={} channel={} points={} nextUploadIntervalSec={}",
@@ -199,17 +219,14 @@ class TraceUploadController(
             )
             // 请求分布记 RATE_LIMITED；「哪个通道被限」由 ReteLimiter 的 ft_ratelimit_hits_total 承担
             metrics.request(ApiErrorCode.RATE_LIMITED)
-            return ResponseEntity
-                .status(HttpStatus.TOO_MANY_REQUESTS)
-                .header(HttpHeaders.RETRY_AFTER, limitedIntervalSec.toString())
-                .body(
-                    apiError(
-                        ApiErrorCode.RATE_LIMITED,
-                        "设备上报频率超限",
-                        retryAfterSec = limitedIntervalSec.toLong(),
-                        details = mapOf("nextUploadIntervalSec" to limitedIntervalSec),
-                    ),
-                )
+            return apiError<UploadBatchResponse>(
+                status = HttpStatus.TOO_MANY_REQUESTS,
+                code = ApiErrorCode.RATE_LIMITED,
+                message = "设备上报频率超限",
+                retryAfterSec = limitedIntervalSec.toLong(),
+                details = mapOf("nextUploadIntervalSec" to limitedIntervalSec),
+                headers = HttpHeaders().apply { set(HttpHeaders.RETRY_AFTER, limitedIntervalSec.toString()) },
+            )
         }
 
         // 批内折叠（06 §2.2 第 6 步）：相邻完全重复的点合并，accepted 以折叠后为准
@@ -235,8 +252,14 @@ class TraceUploadController(
             )
             // 重复批单独计数：它和 5xx 一样会让「上报成功率」失真，但根因是端侧重试而非服务故障
             metrics.duplicateBatch()
-            return ResponseEntity.ok(
-                response(header.batchId, accepted = 0, deduplicated = true, serverTsMs = receivedTsMs),
+            return apiOk(
+                response(
+                    header.batchId,
+                    accepted = 0,
+                    deduplicated = true,
+                    serverTsMs = receivedTsMs,
+                    pointsRatio = limitResult.pointsRatio,
+                ),
             )
         }
 
@@ -262,9 +285,9 @@ class TraceUploadController(
             // D19：先回滚幂等占位再 5xx。留着占位会让 SDK 的重试被当成重复批静默丢弃，
             // 而 Kafka 里其实没有这批数据——「返回 200 但没写 Kafka」是绝对不允许的状态。
             idempotencyGate.release(idemKey)
-            // 指标先记再抛：异常出栈后由 GlobalExceptionHandler 统一回 500，这里补上业务维度
+            // 指标先记再抛：异常出栈后由 uploadBatch 的兜底 catch 统一计 ft_upload_requests{INTERNAL}，
+            // 这里只补 Kafka 业务维度，避免 INTERNAL 双计
             metrics.kafkaSendFailure()
-            metrics.request(ApiErrorCode.INTERNAL)
             log.error(
                 "upload 写入 Kafka 失败（回滚幂等占位，本次返回 5xx，端侧按退避重试） batchId={} deviceId={} points={} costMs={} cause={}",
                 header.batchId,
@@ -283,6 +306,10 @@ class TraceUploadController(
             points.size,
             elapsedSinceNs(kafkaStartNs),
         )
+        // 实时位置投影（06 §4 / D20）：Kafka 已确认后投到旁路队列。
+        // 必须在 send 之后——send 失败会回滚幂等占位并抛 5xx，此时写位置会让 Redis 指向一条
+        // 并不存在的批（端侧重试能自愈，但「受理成功 ⇔ 位置已更新」这条语义更干净）
+        publishLatestPosition(header, points, receivedTsMs)
         persistBatchRecord(
             TraceBatchRow(
                 batchId = batchId,
@@ -311,12 +338,52 @@ class TraceUploadController(
             points.size,
             decoded.rawCount,
             elapsedSinceMs(receivedTsMs),
-            nextUploadIntervalSec(),
+            nextUploadIntervalSec(limitResult.pointsRatio),
         )
         // 07 §4 `ft_upload_duration_seconds`：只在这条「真正写进 Kafka 的成功批」上记一次，
         // 口径见 UploadMetrics.uploadDuration（快速拒绝不进直方图，否则会拉低 p99）
         metrics.uploadDuration(Duration.ofNanos(System.nanoTime() - startedNs))
-        return ResponseEntity.ok(response(header.batchId, accepted = points.size, serverTsMs = receivedTsMs))
+        return apiOk(response(header.batchId, accepted = points.size, serverTsMs = receivedTsMs))
+    }
+
+    /**
+     * 实时位置投影：取折叠后批内 `ts` 最大的点交给 [LatestPositionWriter]（06 §4 / D20）。
+     *
+     * 三条口径：
+     * - 队列满即丢，**不反压受理**：位置是派生数据，设备下一次上报会重新投影；
+     * - **补传批照样投递**：补传点可能仍比 Redis 里的更新（设备离线后回归），`writeIfNewer`
+     *   的 ts 比较会正确接受；在这里按 channel 提前过滤反而会丢掉纠偏机会；
+     * - 日志只带 deviceId/tsMs（07 §5：不出坐标）。
+     */
+    private fun publishLatestPosition(
+        header: TraceBatchHeader,
+        points: List<TraceMessage.AbsolutePoint>,
+        receivedTsMs: Long,
+    ) {
+        // 折叠不保证严格升序（协议要求批内 ts 升序，但畸形批由校验拦，这里不假设），取最大值而不是 last()
+        val newest = points.maxByOrNull { it.tsMs } ?: return
+        val accepted =
+            latestPositionWriter.submit(
+                LatestPosition(
+                    userId = header.userId,
+                    deviceId = header.deviceId,
+                    tsMs = newest.tsMs,
+                    latQ = newest.latQ,
+                    lngQ = newest.lngQ,
+                    accuracyCm = newest.accuracyCm.toLong(),
+                    // proto 里 0 是缺省（trace_message.proto），与 RealtimeBatchListener 同口径转 null
+                    speedMps = newest.speedMps.takeIf { it != 0f }?.toDouble(),
+                    bearingDeg = newest.bearingDeg.takeIf { it != 0 }?.toDouble(),
+                    updatedAtMs = receivedTsMs,
+                ),
+            )
+        if (!accepted) {
+            log.error(
+                "实时位置队列已满或正在停机，丢弃该次位置更新 deviceId={} tsMs={}",
+                header.deviceId,
+                newest.tsMs,
+            )
+        }
     }
 
     /**
@@ -362,8 +429,13 @@ class TraceUploadController(
      * `details.rejectedPoints` 尽力给出首个失败点（02 §9 要求端侧能定位是哪一条）：
      * 整批拒收时逐点列出没有意义，一条足够排查。
      */
-    private fun validationError(failure: ValidationFailure): ResponseEntity<Any> {
-        val status = if (failure.code == ValidationCode.PAYLOAD_TOO_LARGE) HttpStatus.PAYLOAD_TOO_LARGE else HttpStatus.UNPROCESSABLE_ENTITY
+    private fun validationError(failure: ValidationFailure): ApiResult<UploadBatchResponse> {
+        val status =
+            if (failure.code == ValidationCode.PAYLOAD_TOO_LARGE) {
+                HttpStatus.CONTENT_TOO_LARGE
+            } else {
+                HttpStatus.UNPROCESSABLE_CONTENT
+            }
         val code =
             when (failure.code) {
                 ValidationCode.INVALID_SCHEMA_VERSION -> ApiErrorCode.INVALID_SCHEMA_VERSION
@@ -379,7 +451,7 @@ class TraceUploadController(
             }
         // 确定性失败（422/413）也要计数：5xx 占比告警看的是 code 分布，漏掉这类会让分母失真
         metrics.request(code)
-        return ResponseEntity.status(status).body(apiError(code, failure.message, details = details))
+        return apiError(status, code, failure.message, details = details)
     }
 
     private fun response(
@@ -387,6 +459,7 @@ class TraceUploadController(
         accepted: Int,
         serverTsMs: Long,
         deduplicated: Boolean = false,
+        pointsRatio: Double = 0.0,
     ): UploadBatchResponse {
         // 所有 200 都从这里出（空批 / 幂等命中 / 正常接收），成功计数只在此处 +1，不会漏也不会双计
         metrics.requestOk()
@@ -394,18 +467,26 @@ class TraceUploadController(
             batchId = batchId,
             accepted = accepted,
             deduplicated = deduplicated,
-            nextUploadIntervalSec = nextUploadIntervalSec(),
+            nextUploadIntervalSec = nextUploadIntervalSec(pointsRatio),
             serverTsMs = serverTsMs,
         )
     }
 
     /**
-     * 下发下次上报间隔（04 §2.3）。
+     * 下发下次上报间隔（04 §2.3 算法）：按扣减本批后的分钟点数占比降速——
+     * ≥90% → `interval-veryhigh-sec`(120)，≥70% → `interval-high-sec`(60)，否则 base(30)；
+     * 统一过 clamp。429 分支独立下发 `interval-limited-sec`(300)。
      *
-     * 当前只实现「基础值」这一档：运维覆盖（`cfg:upint:{deviceId}`）与按分钟点数占比降速（≥70% → 60s、≥90% → 120s）
-     * 依赖限流计数接入后补，届时仍在此收敛，响应字段不变。
+     * `cfg:upint:{deviceId}` 运维覆盖档暂未实现（admin 侧无写入方，见 04 §2.3 实现状态注记）。
      */
-    private fun nextUploadIntervalSec(): Int = uploadProperties.clamp(uploadProperties.intervalBaseSec)
+    private fun nextUploadIntervalSec(pointsRatio: Double): Int =
+        uploadProperties.clamp(
+            when {
+                pointsRatio >= VERYHIGH_RATIO -> uploadProperties.intervalVeryHighSec
+                pointsRatio >= HIGH_RATIO -> uploadProperties.intervalHighSec
+                else -> uploadProperties.intervalBaseSec
+            },
+        )
 
     /** 只校验 major.minor：`1.0`、`1.0.0`、`1.0.1` 放行，`1.1.0`/`0.9.0` 拒绝（openapi：当前后端只接受 1.0.x）。 */
     private fun isSupportedSdkVersion(version: String): Boolean =
@@ -419,13 +500,17 @@ class TraceUploadController(
         status: HttpStatus,
         code: ApiErrorCode,
         message: String,
-    ): ResponseEntity<Any> {
+    ): ApiResult<UploadBatchResponse> {
         metrics.request(code)
-        return ResponseEntity.status(status).body(apiError(code, message))
+        return apiError<UploadBatchResponse>(status, code, message)
     }
 
     private companion object {
         const val SUPPORTED_SDK_MAJOR_MINOR = "1.0"
         const val NANOS_PER_MILLI = 1_000_000L
+
+        /** 04 §2.3 动态调速阈值：分钟点数占比 ≥70% → 60s，≥90% → 120s。 */
+        const val HIGH_RATIO = 0.7
+        const val VERYHIGH_RATIO = 0.9
     }
 }

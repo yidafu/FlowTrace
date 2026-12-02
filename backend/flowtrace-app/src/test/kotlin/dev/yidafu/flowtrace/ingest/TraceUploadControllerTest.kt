@@ -3,6 +3,7 @@ package dev.yidafu.flowtrace.ingest
 import dev.yidafu.flowtrace.ingest.config.UploadProperties
 import dev.yidafu.flowtrace.ingest.metrics.UploadMetrics
 import dev.yidafu.flowtrace.ingest.service.DeviceVersionService
+import dev.yidafu.flowtrace.ingest.service.LatestPositionWriter
 import dev.yidafu.flowtrace.ingest.service.ReteLimiter
 import dev.yidafu.flowtrace.ingest.service.TraceBatchWriter
 import dev.yidafu.flowtrace.internal.v1.TraceMessage
@@ -50,6 +51,12 @@ class TraceUploadControllerTest {
             if (invocation.method.name == "submit") true else Mockito.RETURNS_DEFAULTS.answer(invocation)
         }
 
+    // 实时位置 writer 同款默认应答：submit 一律 true，避免每个 200 用例都打「队列已满」的 ERROR
+    private val positionWriter: LatestPositionWriter =
+        Mockito.mock(LatestPositionWriter::class.java) { invocation ->
+            if (invocation.method.name == "submit") true else Mockito.RETURNS_DEFAULTS.answer(invocation)
+        }
+
     // 幂等闸门：默认放行（视为首次上报），单个用例可打桩为 false 验证重复批
     private val idempotencyGate: IdempotencyGate =
         Mockito.mock(IdempotencyGate::class.java) { invocation ->
@@ -69,6 +76,7 @@ class TraceUploadControllerTest {
                     limiter,
                     UploadProperties(),
                     batchWriter,
+                    positionWriter,
                     idempotencyGate,
                     metrics,
                 ),
@@ -90,7 +98,7 @@ class TraceUploadControllerTest {
                 Mockito.anyString(),
             ),
         ).thenReturn(DeviceStatus.ACTIVE)
-        `when`(limiter.check("dev-1", Channel.CHANNEL_REALTIME, 3)).thenReturn(true)
+        `when`(limiter.check("dev-1", Channel.CHANNEL_REALTIME, 3)).thenReturn(ReteLimiter.CheckResult(allowed = true, pointsRatio = 0.0))
     }
 
     @Test
@@ -105,11 +113,12 @@ class TraceUploadControllerTest {
                 content = body
             }.andExpect {
                 status { isOk() }
-                jsonPath("$.batchId") { value(validBatchId) }
-                jsonPath("$.accepted") { value(0) }
-                jsonPath("$.deduplicated") { value(false) }
-                jsonPath("$.nextUploadIntervalSec") { value(30) }
-                jsonPath("$.serverTsMs") { exists() }
+                jsonPath("$.code") { value("OK") }
+                jsonPath("$.data.batchId") { value(validBatchId) }
+                jsonPath("$.data.accepted") { value(0) }
+                jsonPath("$.data.deduplicated") { value(false) }
+                jsonPath("$.data.nextUploadIntervalSec") { value(30) }
+                jsonPath("$.data.serverTsMs") { exists() }
             }
         Mockito.verifyNoInteractions(producer)
     }
@@ -144,9 +153,9 @@ class TraceUploadControllerTest {
                 content = request(deltas).toByteArray()
             }.andExpect {
                 status { isOk() }
-                jsonPath("$.batchId") { value(validBatchId) }
-                jsonPath("$.accepted") { value(3) }
-                jsonPath("$.nextUploadIntervalSec") { value(30) }
+                jsonPath("$.data.batchId") { value(validBatchId) }
+                jsonPath("$.data.accepted") { value(3) }
+                jsonPath("$.data.nextUploadIntervalSec") { value(30) }
             }
 
         // 直接读调用记录取实参，避开 Mockito matcher 在 Kotlin 非空参数上返回 null 的问题
@@ -169,7 +178,7 @@ class TraceUploadControllerTest {
 
     @Test
     fun `限流时返回 429 与统一错误体`() {
-        `when`(limiter.check("dev-1", Channel.CHANNEL_REALTIME, 1)).thenReturn(false)
+        `when`(limiter.check("dev-1", Channel.CHANNEL_REALTIME, 1)).thenReturn(ReteLimiter.CheckResult(allowed = false, pointsRatio = 1.0))
 
         mockMvc
             .post("/v1/traces/batch") {
@@ -179,9 +188,9 @@ class TraceUploadControllerTest {
                 status { isTooManyRequests() }
                 header { string("Retry-After", "300") }
                 content { contentTypeCompatibleWith(MediaType.APPLICATION_JSON) }
-                jsonPath("$.error.code") { value("RATE_LIMITED") }
-                jsonPath("$.error.retryAfterSec") { value(300) }
-                jsonPath("$.error.details.nextUploadIntervalSec") { value(300) }
+                jsonPath("$.code") { value("RATE_LIMITED") }
+                jsonPath("$.retryAfterSec") { value(300) }
+                jsonPath("$.details.nextUploadIntervalSec") { value(300) }
             }
         Mockito.verifyNoInteractions(producer)
     }
@@ -196,7 +205,7 @@ class TraceUploadControllerTest {
                 content = request(listOf(delta(0L))).toByteArray()
             }.andExpect {
                 status { isForbidden() }
-                jsonPath("$.error.code") { value("DEVICE_DISABLED") }
+                jsonPath("$.code") { value("DEVICE_DISABLED") }
             }
         Mockito.verifyNoInteractions(producer)
     }
@@ -209,7 +218,7 @@ class TraceUploadControllerTest {
                 content = request(listOf(delta(0L)), sdkVersion = "0.9.0").toByteArray()
             }.andExpect {
                 status { isBadRequest() }
-                jsonPath("$.error.code") { value("PROTOCOL_ERROR") }
+                jsonPath("$.code") { value("PROTOCOL_ERROR") }
             }
         Mockito.verifyNoInteractions(producer)
     }
@@ -222,7 +231,7 @@ class TraceUploadControllerTest {
                 content = request(listOf(delta(0L)), batchId = "b-1").toByteArray()
             }.andExpect {
                 status { isUnprocessableContent() }
-                jsonPath("$.error.code") { value("PROTOCOL_ERROR") }
+                jsonPath("$.code") { value("PROTOCOL_ERROR") }
             }
         Mockito.verifyNoInteractions(producer)
         Mockito.verifyNoInteractions(batchWriter)
@@ -231,7 +240,7 @@ class TraceUploadControllerTest {
     @Test
     fun `重复批返回 deduplicated 且不写 Kafka`() {
         `when`(idempotencyGate.tryAcquire(validBatchId)).thenReturn(false)
-        `when`(limiter.check("dev-1", Channel.CHANNEL_REALTIME, 2)).thenReturn(true)
+        `when`(limiter.check("dev-1", Channel.CHANNEL_REALTIME, 2)).thenReturn(ReteLimiter.CheckResult(allowed = true, pointsRatio = 0.0))
 
         mockMvc
             .post("/v1/traces/batch") {
@@ -239,9 +248,9 @@ class TraceUploadControllerTest {
                 content = request(listOf(delta(0L), delta(10L))).toByteArray()
             }.andExpect {
                 status { isOk() }
-                jsonPath("$.batchId") { value(validBatchId) }
-                jsonPath("$.deduplicated") { value(true) }
-                jsonPath("$.accepted") { value(0) }
+                jsonPath("$.data.batchId") { value(validBatchId) }
+                jsonPath("$.data.deduplicated") { value(true) }
+                jsonPath("$.data.accepted") { value(0) }
             }
 
         Mockito.verifyNoInteractions(producer)
@@ -250,7 +259,7 @@ class TraceUploadControllerTest {
 
     @Test
     fun `Kafka 写入失败时回滚幂等占位再抛错`() {
-        `when`(limiter.check("dev-1", Channel.CHANNEL_REALTIME, 1)).thenReturn(true)
+        `when`(limiter.check("dev-1", Channel.CHANNEL_REALTIME, 1)).thenReturn(ReteLimiter.CheckResult(allowed = true, pointsRatio = 0.0))
         // 默认应答直接抛：模拟 broker 不可用（send().get() 超时/失败）
         val failingProducer = Mockito.mock(TraceBatchProducer::class.java) { throw IllegalStateException("kafka down") }
         val mvc =
@@ -262,6 +271,7 @@ class TraceUploadControllerTest {
                         limiter,
                         UploadProperties(),
                         batchWriter,
+                        positionWriter,
                         idempotencyGate,
                         metrics,
                     ),
