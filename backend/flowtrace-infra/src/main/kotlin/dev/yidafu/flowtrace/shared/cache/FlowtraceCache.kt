@@ -6,8 +6,8 @@ import java.time.Duration
  * 缓存操作抽象：隔离底层缓存实现（当前为 Redis，见 libs/trace-storage/storage-redis；
  * 未来如需可替换为本地缓存/多级缓存），services 只依赖本接口，不见 Redis 类型。
  *
- * key 约定：`{域}:{业务键}`（如 `loc:10001`、`rl:pc:dev-abc`、`cfg:upint:dev-abc`），
- * 域前缀由使用方定义，保持全局可读、无冲突。
+ * key 约定：`{域}:{业务键}`（如 `rl:pc:dev-abc`、`idem:batch:{batchId}`、`tomb:u:{userId}`），
+ * 域前缀由使用方定义，保持全局可读、无冲突（现行键面见 docs/design/03-storage.md §8）。
  */
 interface FlowtraceCache {
     fun has(key: String): Boolean
