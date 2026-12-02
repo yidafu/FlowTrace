@@ -144,7 +144,10 @@ open class AuditLogRepository {
 /** 审计动作取值（03 §5、07 §5）。新增动作只加常量，不改表结构。 */
 object AuditActions {
     const val USER_TRACES_DELETE: String = "USER_TRACES_DELETE"
+    const val DEVICE_REGISTER: String = "DEVICE_REGISTER"
     const val DEVICE_DISABLE: String = "DEVICE_DISABLE"
+    const val DEVICE_ENABLE: String = "DEVICE_ENABLE"
+    const val DEVICE_STATUS_CHANGE: String = "DEVICE_STATUS_CHANGE"
     const val POLICY_UPDATE: String = "POLICY_UPDATE"
     const val REPROCESS: String = "REPROCESS"
     const val PARTITION_DROP: String = "PARTITION_DROP"

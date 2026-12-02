@@ -23,7 +23,7 @@ import org.springframework.kafka.core.ProducerFactory
 class TraceKafkaProducerConfig {
     @Bean
     fun traceProducerFactory(
-        @Value("\${spring.kafka.bootstrap-servers:localhost:9092}") bootstrapServers: String,
+        @Value($$"${spring.kafka.bootstrap-servers:localhost:9092}") bootstrapServers: String,
         // Boot 的 KafkaMetricsAutoConfiguration 只把 kafka_producer_* 指标（发送速率、重试、错误数）
         // 通过 customizer 挂到它自己建的工厂上；本类是手工工厂，要显式接一遍。
         // 未启 actuator（没有 MeterRegistry）时 provider 为空，不影响启动。

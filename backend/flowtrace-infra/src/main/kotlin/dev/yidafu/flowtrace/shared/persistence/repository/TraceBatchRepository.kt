@@ -154,14 +154,21 @@ open class TraceBatchRepository {
         }
     }
 
-    /** 按幂等键查批次（对账/运维排查）。 */
+    /**
+     * 按幂等键查批次（对账/运维排查/重处理）。
+     *
+     * `trace_batch` 主键是 `(received_at, batch_id)`，同 batchId 允许多行（Redis 幂等键丢失后
+     * 同批重放两次是注释里写明的场景）——用 `singleOrNull` 会在重复行时返回 null，让调用方
+     * （如重处理决定是否补 dirty_day）误判「批不存在」；这里取最早一行即台账事实。
+     */
     fun findByBatchId(batchId: UUID): TraceBatchRow? =
         transaction {
             TraceBatchTable
                 .selectAll()
                 .where { TraceBatchTable.batchId eq batchId }
+                .orderBy(TraceBatchTable.receivedAt)
                 .map { it.toTraceBatchRow() }
-                .singleOrNull()
+                .firstOrNull()
         }
 
     /**
@@ -177,6 +184,41 @@ open class TraceBatchRepository {
         transaction {
             var condition: Op<Boolean> =
                 TraceBatchTable.status inList listOf(TraceBatchStatus.FAILED.value, TraceBatchStatus.DLQ.value)
+            if (after != null) {
+                condition = condition and (
+                    (TraceBatchTable.receivedAt greater after.receivedAt) or
+                        (
+                            (TraceBatchTable.receivedAt eq after.receivedAt) and
+                                (TraceBatchTable.batchId greater after.batchId)
+                        )
+                )
+            }
+            TraceBatchTable
+                .selectAll()
+                .where(condition)
+                .orderBy(
+                    TraceBatchTable.receivedAt to SortOrder.ASC,
+                    TraceBatchTable.batchId to SortOrder.ASC,
+                ).limit(limit)
+                .map { it.toTraceBatchRow() }
+        }
+
+    /**
+     * 死信批列表（`GET /v1/admin/dlq/batches`，06 §3.7）：只看 status=DLQ，
+     * 与 [listFailed] 的「FAILED + DLQ 都可重处理」口径区分开。
+     *
+     * 仍走 `trace_batch_failed_idx`，游标与 [listFailed] 同构。
+     */
+    fun listDlq(
+        limit: Int = DEFAULT_LIMIT,
+        after: TraceBatchCursor? = null,
+        errorCode: String? = null,
+    ): List<TraceBatchRow> =
+        transaction {
+            var condition: Op<Boolean> = TraceBatchTable.status eq TraceBatchStatus.DLQ.value
+            if (errorCode != null) {
+                condition = condition and (TraceBatchTable.errorCode eq errorCode)
+            }
             if (after != null) {
                 condition = condition and (
                     (TraceBatchTable.receivedAt greater after.receivedAt) or

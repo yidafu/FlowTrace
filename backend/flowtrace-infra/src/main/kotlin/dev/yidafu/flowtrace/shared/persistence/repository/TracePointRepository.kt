@@ -18,10 +18,17 @@ import org.springframework.stereotype.Repository
 import java.time.Instant
 import java.util.UUID
 
-/** 轨迹点查询游标：`(ts, point_id)` keyset 分页位置（04 §1 cursor 解码后的结构）。 */
+/**
+ * 轨迹点查询游标：`(ts, point_id)` keyset 分页位置（04 §1 cursor 解码后的结构）。
+ *
+ * [userId] 绑定查询归属：新签发的游标携带签发时的 userId，控制器解码后与请求 userId 比对，
+ * 不一致即 400——否则用户 A 的游标拿到用户 B 的窗口里会**静默跳过**一段数据（无任何报错）。
+ * 可空是为旧客户端不带该字段的游标保持可解码（back-compat），为 null 时不校验。
+ */
 data class TracePointCursor(
     val tsMs: Long,
     val pointId: UUID,
+    val userId: String? = null,
 )
 
 /**

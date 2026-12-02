@@ -41,10 +41,14 @@ data class SegmentScope(
     val sessionId: String?,
 )
 
-/** 轨迹段查询游标：`(start_ts, segment_id)` keyset 位置。 */
+/**
+ * 轨迹段查询游标：`(start_ts, segment_id)` keyset 位置。
+ * [userId] 绑定查询归属（与 TracePointCursor 同语义）：不一致的跨用户游标在控制器层拒绝。
+ */
 data class TraceSegmentCursor(
     val startTsMs: Long,
     val segmentId: UUID,
+    val userId: String? = null,
 )
 
 /**
@@ -466,6 +470,11 @@ open class TraceSegmentRepository {
     /**
      * 删除用户轨迹段（03 §10 删除矩阵），按时间范围可选。
      *
+     * 时间条件是**窗口重叠**（`start_ts < to AND end_ts > from`）而不是按 `start_ts` 归位：
+     * 段是跨时间的整体（一条 D1→D3 的段完整携带 D2-D3 窗口内的坐标），按起点过滤会让
+     * 跨界段的 geometry 残留窗口内坐标，删除完成后段视图仍能查到已删时段的轨迹。
+     * 与窗口不重叠的段不受影响；同一段被多个窗口块重复命中时 DELETE 幂等。
+     *
      * @return 删除行数
      */
     fun deleteByUser(
@@ -475,7 +484,7 @@ open class TraceSegmentRepository {
     ): Int =
         transaction {
             var condition: Op<Boolean> = TraceSegmentTable.userId eq userId
-            fromMsInclusive?.let { condition = condition and (TraceSegmentTable.startTs greaterEq Instant.ofEpochMilli(it)) }
+            fromMsInclusive?.let { condition = condition and (TraceSegmentTable.endTs greater Instant.ofEpochMilli(it)) }
             toMsExclusive?.let { condition = condition and (TraceSegmentTable.startTs less Instant.ofEpochMilli(it)) }
             TraceSegmentTable.deleteWhere { condition }
         }

@@ -82,7 +82,7 @@ internal class PartitionedTable(
  * 只负责**首次建表 + 预建分区**：已有主表的结构演进仍走 exposed-migration（决策 D16），
  * 因此主表已存在时直接跳过，不做任何 ALTER。
  */
-internal object PartitionedSchema {
+object PartitionedSchema {
     private val log = LoggerFactory.getLogger(javaClass)
 
     private val tables =
@@ -98,12 +98,21 @@ internal object PartitionedSchema {
     /**
      * 补建缺失的分区主表、当期与后续周期分区、以及 `*_default` 兜底分区（幂等）。
      *
+     * @param dayPrecreatePeriods 天粒度预建周期数（含当前天）：接线 `flowtrace.admin.partition-precreate-days`
+     *   （AdminProperties 语义是「未来 N 天」，含今天故调用方传 N+1）；月粒度保持表描述里的默认值。
+     *   不接线时该键是死配置——运维调大它不会生效，长跑实例会在预建窗口耗尽后落到 `_default` 兜底分区。
+     *
      * **必须在 `transaction {}` 内调用**：`Table.createStatement()` 依赖当前事务的方言与标识符管理器。
      */
-    fun createAll(today: LocalDate = LocalDate.now()) {
+    fun createAll(
+        today: LocalDate = LocalDate.now(),
+        dayPrecreatePeriods: Int = 4,
+    ) {
+        require(dayPrecreatePeriods >= 1) { "dayPrecreatePeriods 必须 ≥ 1，实际 $dayPrecreatePeriods" }
         tables.forEach { spec ->
             val created = createParent(spec)
-            createPartitions(spec, today)
+            val periods = if (spec.granularity == PartitionGranularity.DAY) dayPrecreatePeriods else spec.preCreatePeriods
+            createPartitions(spec, today, periods)
             createDefaultPartition(spec)
             if (created) {
                 log.info(
@@ -159,9 +168,10 @@ internal object PartitionedSchema {
     private fun createPartitions(
         spec: PartitionedTable,
         today: LocalDate,
+        preCreatePeriods: Int,
     ) {
         val first = spec.granularity.periodStart(today)
-        repeat(spec.preCreatePeriods) { offset ->
+        repeat(preCreatePeriods) { offset ->
             val from = spec.granularity.plusPeriods(first, offset.toLong())
             val to = spec.granularity.plusPeriods(from, 1)
             createPartition(spec, spec.granularity.suffix(from), from, to)
