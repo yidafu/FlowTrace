@@ -57,9 +57,6 @@ management:
 flowtrace:
   postgres:
     ddl-auto: create               # none=不建表（默认，测试用）；create=启动时用 SchemaUtils.create 补建缺失表
-  auth:
-    jwks-issuer:                       # 部署期必填（外部 IdP 签发，服务仅持 JWKS 公钥）
-    jwks-cache-ttl-sec: 300
   kafka:
     send-timeout-sec: 5                # upload 同步等待 Kafka 确认的超时，超时回滚幂等 key 并 5xx
   log:
@@ -72,9 +69,6 @@ flowtrace:
     limit-batch-per-min-rt: 12         # 实时通道 批次/分钟
     limit-batch-per-min-bf: 6          # 补传通道 批次/分钟
     limit-points-per-min: 6000
-    degrade-threshold-pct: 90
-    degrade-windows: 10
-    degraded-factor: 2
     max-points-rt: 100                 # 实时通道单批点数上限（06 §2.3）
     max-points-bf: 500                 # 补传通道单批点数上限（06 §2.3）
     payload-max-bytes: 262144          # 256KB
@@ -83,11 +77,13 @@ flowtrace:
     ts-window-bf-past-ms: 604800000    # 7d
     ts-window-future-ms: 600000        # 10min
     interval-base-sec: 30
-    interval-high-sec: 60
-    interval-veryhigh-sec: 120
+    interval-high-sec: 60              # 分钟点数占比 ≥70% 时下发（04 §2.3）
+    interval-veryhigh-sec: 120         # 分钟点数占比 ≥90% 时下发（04 §2.3）
     interval-limited-sec: 300
     interval-min-sec: 10
     interval-max-sec: 300
+    position-ttl-days: 30              # 实时位置投影 rt:pos:u/* 与 rt:pos:d/* 的 TTL（03 §8）。
+                                       # D20 之后 ingest 是唯一写入方，原 realtime.pos-ttl-days 已随之删除
   processor:
     consumer-group: processor-group    # 与 realtime 分键，避免多模块单体撞名
     concurrency: 8                     # 分区数 2026-11-21 已扩到 16，此处仍保 8：16 并发在饱和档未跑出收益（见 docs/design/09-performance.md §3.1）；
@@ -122,8 +118,9 @@ flowtrace:
     segment-finalize-interval-sec: 300 # OPEN 段兜底收尾扫描间隔（06 §3.4）
     segment-finalize-batch: 500        # 单次封口上限（框住单事务锁行数）
   realtime:
-    consumer-group: realtime-group
-    pos-ttl-days: 30
+    # 实时位置写入已由 ingest 侧异步投影接管（D20）：本包只保留读侧 API 与在线索引维护，
+    # 不再有 Kafka 消费组，故这里也没有 bootstrap-servers / consumer-group / concurrency / pos-ttl-days
+    online-cleanup-interval-sec: 60   # online:users 按 score 清理周期
   query:
     span-max-traces-days: 7
     span-max-segments-days: 31
@@ -131,10 +128,19 @@ flowtrace:
     span-max-playback-days: 1
     limit-points-default: 2000
     limit-points-max: 5000
-    location-stale-ms: 300000
+    online-window-ms: 600000          # 在线清单窗口（10min），须 > 端侧静止降频 5min（04 §3）
+    location-stale-ms: 300000         # /location 的 stale 阈值；与在线窗口相互独立
   admin:
     partition-precreate-days: 3
     partition-cron: "0 5 0 * * *"
+    # DLQ 重放是有界扫描：只回看最近 24h、最多 10 万条，超出需缩小 batchIds 范围再试
+    dlq-scan-window-ms: 86400000
+    dlq-scan-max-records: 100000
+    dlq-consumer-group: flowtrace-admin-dlq
+    dlq-poll-timeout-ms: 1000
+    delete-days-per-batch: 1
+    tombstone-ttl-ms: 86400000
+    delete-default-range-days: 365     # 未带 start/end 时向回删除的天数（Parquet 归档未接入）
     archive-enabled: true
     archive-bucket: ${ARCHIVE_BUCKET:} # 对象存储凭据经 Secret 注入
     retention-point-days: 30           # 全局默认，可被 USER 策略覆盖
