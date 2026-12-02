@@ -19,7 +19,7 @@ import org.springframework.web.method.annotation.MethodArgumentTypeMismatchExcep
 import org.springframework.web.servlet.resource.NoResourceFoundException
 
 /**
- * 统一异常出口（04 §1.4）：把未捕获异常翻译成 `{"error": {...}}`，并记录错误日志。
+ * 统一异常出口（04 §1.4）：把未捕获异常翻译成统一响应信封（失败 `code` + `message` + `traceId`），并记录错误日志。
  *
  * 入参/出参由 [HttpRequestLoggingFilter] 统一输出（那里才有请求体缓存），这里只补**根因与堆栈**：
  * 4xx 打 WARN（客户端问题，不需要堆栈），5xx 打 ERROR（带堆栈）。
@@ -34,7 +34,7 @@ class GlobalExceptionHandler {
     fun onMessageNotReadable(
         ex: HttpMessageNotReadableException,
         request: HttpServletRequest,
-    ): ResponseEntity<ApiErrorResponse> {
+    ): ApiResult<Any> {
         // 二进制协议解码失败按 INVALID_PROTOBUF；JSON 调试通道按 VALIDATION_ERROR
         val protobuf = request.contentType?.contains("protobuf", ignoreCase = true) == true
         val code = if (protobuf) ApiErrorCode.INVALID_PROTOBUF else ApiErrorCode.VALIDATION_ERROR
@@ -45,7 +45,7 @@ class GlobalExceptionHandler {
     fun onArgumentNotValid(
         ex: MethodArgumentNotValidException,
         request: HttpServletRequest,
-    ): ResponseEntity<ApiErrorResponse> {
+    ): ApiResult<Any> {
         val details =
             ex.bindingResult.fieldErrors
                 .associate { it.field to (it.defaultMessage ?: "invalid") }
@@ -57,13 +57,13 @@ class GlobalExceptionHandler {
     fun onMethodValidation(
         ex: HandlerMethodValidationException,
         request: HttpServletRequest,
-    ): ResponseEntity<ApiErrorResponse> = respond(HttpStatus.BAD_REQUEST, ApiErrorCode.VALIDATION_ERROR, "参数校验失败", request, ex)
+    ): ApiResult<Any> = respond(HttpStatus.BAD_REQUEST, ApiErrorCode.VALIDATION_ERROR, "参数校验失败", request, ex)
 
     @ExceptionHandler(ConstraintViolationException::class)
     fun onConstraintViolation(
         ex: ConstraintViolationException,
         request: HttpServletRequest,
-    ): ResponseEntity<ApiErrorResponse> {
+    ): ApiResult<Any> {
         val details = ex.constraintViolations.associate { it.propertyPath.toString() to it.message }.takeIf { it.isNotEmpty() }
         return respond(HttpStatus.BAD_REQUEST, ApiErrorCode.VALIDATION_ERROR, "参数校验失败", request, ex, details)
     }
@@ -72,44 +72,63 @@ class GlobalExceptionHandler {
     fun onBadParameter(
         ex: Exception,
         request: HttpServletRequest,
-    ): ResponseEntity<ApiErrorResponse> =
-        respond(HttpStatus.BAD_REQUEST, ApiErrorCode.VALIDATION_ERROR, "参数缺失或类型不正确：${rootCauseMessage(ex)}", request, ex)
+    ): ApiResult<Any> =
+        respond(
+            HttpStatus.BAD_REQUEST,
+            ApiErrorCode.VALIDATION_ERROR,
+            "参数缺失或类型不正确：${rootCauseMessage(ex)}",
+            request,
+            ex,
+        )
 
     @ExceptionHandler(HttpMediaTypeNotSupportedException::class)
     fun onUnsupportedMediaType(
         ex: HttpMediaTypeNotSupportedException,
         request: HttpServletRequest,
-    ): ResponseEntity<ApiErrorResponse> =
-        respond(HttpStatus.UNSUPPORTED_MEDIA_TYPE, ApiErrorCode.PROTOCOL_ERROR, "不支持的 Content-Type", request, ex)
+    ): ApiResult<Any> =
+        respond(
+            HttpStatus.UNSUPPORTED_MEDIA_TYPE,
+            ApiErrorCode.PROTOCOL_ERROR,
+            "不支持的 Content-Type",
+            request,
+            ex,
+        )
 
     @ExceptionHandler(HttpRequestMethodNotSupportedException::class)
     fun onMethodNotSupported(
         ex: HttpRequestMethodNotSupportedException,
         request: HttpServletRequest,
-    ): ResponseEntity<ApiErrorResponse> = respond(HttpStatus.METHOD_NOT_ALLOWED, ApiErrorCode.PROTOCOL_ERROR, "不支持的请求方法", request, ex)
+    ): ApiResult<Any> = respond(HttpStatus.METHOD_NOT_ALLOWED, ApiErrorCode.PROTOCOL_ERROR, "不支持的请求方法", request, ex)
 
     @ExceptionHandler(NoResourceFoundException::class)
     fun onNotFound(
         ex: NoResourceFoundException,
         request: HttpServletRequest,
-    ): ResponseEntity<ApiErrorResponse> = respond(HttpStatus.NOT_FOUND, ApiErrorCode.NOT_FOUND, "资源不存在", request, ex)
+    ): ApiResult<Any> = respond(HttpStatus.NOT_FOUND, ApiErrorCode.NOT_FOUND, "资源不存在", request, ex)
 
     /** `throw new ResponseStatusException(...)` 等显式状态异常（Spring 6+ 统一为 ErrorResponseException）。 */
     @ExceptionHandler(ErrorResponseException::class)
     fun onErrorResponse(
         ex: ErrorResponseException,
         request: HttpServletRequest,
-    ): ResponseEntity<ApiErrorResponse> {
+    ): ApiResult<Any> {
         val status = HttpStatus.resolve(ex.statusCode.value()) ?: HttpStatus.INTERNAL_SERVER_ERROR
         val message = ex.body.detail ?: ex.message
         return respond(status, codeOf(status), message, request, ex)
     }
 
+    /** 请求体超出大小上限（gzip 过滤器流式计数抛出，02 §5）：413 `PAYLOAD_TOO_LARGE`。 */
+    @ExceptionHandler(BodySizeLimitException::class)
+    fun onBodySizeLimit(
+        ex: BodySizeLimitException,
+        request: HttpServletRequest,
+    ): ApiResult<Any> = respond(HttpStatus.CONTENT_TOO_LARGE, ApiErrorCode.PAYLOAD_TOO_LARGE, rootCauseMessage(ex), request, ex)
+
     @ExceptionHandler(Exception::class)
     fun onUnexpected(
         ex: Exception,
         request: HttpServletRequest,
-    ): ResponseEntity<ApiErrorResponse> = respond(HttpStatus.INTERNAL_SERVER_ERROR, ApiErrorCode.INTERNAL, "服务内部错误", request, ex)
+    ): ApiResult<Any> = respond(HttpStatus.INTERNAL_SERVER_ERROR, ApiErrorCode.INTERNAL, "服务内部错误", request, ex)
 
     private fun respond(
         status: HttpStatus,
@@ -118,9 +137,14 @@ class GlobalExceptionHandler {
         request: HttpServletRequest,
         cause: Throwable? = null,
         details: Map<String, Any>? = null,
-    ): ResponseEntity<ApiErrorResponse> {
+    ): ApiResult<Any> {
         val safeMessage = PayloadMasking.truncate(PayloadMasking.mask(message), MAX_MESSAGE_CHARS)
-        val body = apiError(code, safeMessage, details = details)
+        val body =
+            ApiResponse<Any>(
+                code = code.name,
+                message = safeMessage,
+                details = details,
+            )
         val traceId = TraceContext.currentTraceId()
         if (status.is5xxServerError) {
             log.error(

@@ -1,4 +1,4 @@
-package dev.yidafu.flowtrace.query.web
+package dev.yidafu.flowtrace.shared.web
 
 import org.springframework.stereotype.Component
 import tools.jackson.module.kotlin.jacksonObjectMapper
@@ -13,8 +13,9 @@ class InvalidCursorException(
 /**
  * 分页游标编解码（04 §1：base64url 不透明串）。
  *
- * 游标对象本身定义在仓储层（`TracePointCursor` / `TraceSegmentCursor`），
- * 那里是 `(ts, id)` keyset 位置的唯一事实源；这里只负责序列化，不再另建同名 DTO。
+ * 游标对象本身定义在仓储层（`TracePointCursor` / `TraceSegmentCursor`）或业务包内
+ * （实时在线清单的 `(lastSeenMs, userId)`），那里是 keyset 位置的唯一事实源；
+ * 这里只负责序列化，不再另建同名 DTO。
  */
 @Component
 class CursorCodec {

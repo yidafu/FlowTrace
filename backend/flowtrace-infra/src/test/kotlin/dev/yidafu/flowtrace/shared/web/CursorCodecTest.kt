@@ -1,4 +1,4 @@
-package dev.yidafu.flowtrace.query.web
+package dev.yidafu.flowtrace.shared.web
 
 import dev.yidafu.flowtrace.shared.persistence.repository.TraceSegmentCursor
 import java.util.UUID
