@@ -1,11 +1,11 @@
 package dev.yidafu.flowtrace.query.service
 
-import dev.yidafu.flowtrace.query.web.CursorCodec
 import dev.yidafu.flowtrace.shared.model.GeoMath
 import dev.yidafu.flowtrace.shared.model.MoveMode
 import dev.yidafu.flowtrace.shared.model.TracePoint
 import dev.yidafu.flowtrace.shared.persistence.repository.TracePointRepository
 import dev.yidafu.flowtrace.shared.persistence.repository.TraceSegmentRepository
+import dev.yidafu.flowtrace.shared.web.CursorCodec
 import org.mockito.ArgumentMatchers.anyInt
 import org.mockito.ArgumentMatchers.anyLong
 import org.mockito.ArgumentMatchers.anyString

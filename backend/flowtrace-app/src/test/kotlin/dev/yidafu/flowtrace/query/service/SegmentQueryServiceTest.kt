@@ -1,7 +1,6 @@
 package dev.yidafu.flowtrace.query.service
 
 import dev.yidafu.flowtrace.query.dto.TraceSegmentFormat
-import dev.yidafu.flowtrace.query.web.CursorCodec
 import dev.yidafu.flowtrace.shared.model.Bbox
 import dev.yidafu.flowtrace.shared.model.MoveMode
 import dev.yidafu.flowtrace.shared.model.SegmentKind
@@ -9,6 +8,7 @@ import dev.yidafu.flowtrace.shared.model.SegmentStatus
 import dev.yidafu.flowtrace.shared.persistence.repository.TraceSegmentCursor
 import dev.yidafu.flowtrace.shared.persistence.repository.TraceSegmentRepository
 import dev.yidafu.flowtrace.shared.persistence.repository.TraceSegmentRow
+import dev.yidafu.flowtrace.shared.web.CursorCodec
 import org.mockito.Mockito
 import java.time.Instant
 import java.util.UUID
@@ -44,7 +44,10 @@ class SegmentQueryServiceTest {
 
         assertEquals(2, response.segments.size)
         val nextCursor = assertNotNull(response.nextCursor)
-        assertEquals(TraceSegmentCursor(rows[1].startTsMs, rows[1].segmentId), codec.decode(nextCursor, TraceSegmentCursor::class.java))
+        assertEquals(
+            TraceSegmentCursor(rows[1].startTsMs, rows[1].segmentId, "u-1"),
+            codec.decode(nextCursor, TraceSegmentCursor::class.java),
+        )
         assertEquals(rows[0].segmentId.toString(), response.segments[0].segmentId)
         assertEquals("MOVE", response.segments[0].kind)
         assertEquals("WALK", response.segments[0].moveMode)

@@ -1,9 +1,9 @@
 package dev.yidafu.flowtrace.query.service
 
-import dev.yidafu.flowtrace.query.web.CursorCodec
 import dev.yidafu.flowtrace.shared.model.TracePoint
 import dev.yidafu.flowtrace.shared.persistence.repository.TracePointCursor
 import dev.yidafu.flowtrace.shared.persistence.repository.TracePointRepository
+import dev.yidafu.flowtrace.shared.web.CursorCodec
 import org.springframework.stereotype.Service
 import java.time.Instant
 
@@ -47,7 +47,8 @@ class TraceQueryService(
         val page = if (hasMore) rows.take(limit) else rows
         val nextCursor =
             if (hasMore) {
-                page.lastOrNull()?.let { codec.encode(TracePointCursor(it.tsMs, it.pointId)) }
+                // 游标内嵌签发时的 userId：控制器解码后与请求 userId 比对，跨用户复用即 400
+                page.lastOrNull()?.let { codec.encode(TracePointCursor(it.tsMs, it.pointId, userId)) }
             } else {
                 null
             }

@@ -1,9 +1,9 @@
 package dev.yidafu.flowtrace.query.service
 
-import dev.yidafu.flowtrace.query.web.CursorCodec
 import dev.yidafu.flowtrace.shared.model.TracePoint
 import dev.yidafu.flowtrace.shared.persistence.repository.TracePointCursor
 import dev.yidafu.flowtrace.shared.persistence.repository.TracePointRepository
+import dev.yidafu.flowtrace.shared.web.CursorCodec
 import org.mockito.Mockito
 import java.time.Instant
 import java.util.UUID

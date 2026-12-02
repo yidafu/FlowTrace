@@ -1,25 +1,31 @@
 package dev.yidafu.flowtrace.query
 
+import dev.yidafu.flowtrace.query.dto.DistanceResponse
 import dev.yidafu.flowtrace.query.dto.LineString
+import dev.yidafu.flowtrace.query.dto.PlaybackResponse
 import dev.yidafu.flowtrace.query.dto.TracePointsCompactResponse
 import dev.yidafu.flowtrace.query.dto.TracePointsGeojsonResponse
+import dev.yidafu.flowtrace.query.dto.TracePointsResponse
 import dev.yidafu.flowtrace.query.dto.TraceQueryFormat
 import dev.yidafu.flowtrace.query.dto.TraceSegmentFormat
+import dev.yidafu.flowtrace.query.dto.TraceSegmentsResponse
 import dev.yidafu.flowtrace.query.service.DistanceQueryService
 import dev.yidafu.flowtrace.query.service.PlaybackQueryService
 import dev.yidafu.flowtrace.query.service.SegmentQueryService
 import dev.yidafu.flowtrace.query.service.TraceQueryService
-import dev.yidafu.flowtrace.query.web.CursorCodec
-import dev.yidafu.flowtrace.query.web.InvalidCursorException
 import dev.yidafu.flowtrace.query.web.TraceSimplifier
 import dev.yidafu.flowtrace.shared.model.SegmentKind
 import dev.yidafu.flowtrace.shared.persistence.repository.TracePointCursor
 import dev.yidafu.flowtrace.shared.persistence.repository.TraceSegmentCursor
 import dev.yidafu.flowtrace.shared.web.ApiErrorCode
+import dev.yidafu.flowtrace.shared.web.ApiResult
+import dev.yidafu.flowtrace.shared.web.CursorCodec
+import dev.yidafu.flowtrace.shared.web.InvalidCursorException
 import dev.yidafu.flowtrace.shared.web.apiError
+import dev.yidafu.flowtrace.shared.web.apiOk
 import org.springframework.format.annotation.DateTimeFormat
+import org.springframework.http.HttpHeaders
 import org.springframework.http.HttpStatus
-import org.springframework.http.ResponseEntity
 import org.springframework.web.bind.annotation.GetMapping
 import org.springframework.web.bind.annotation.RequestHeader
 import org.springframework.web.bind.annotation.RequestParam
@@ -66,7 +72,7 @@ class TraceQueryController(
         @RequestParam("format", defaultValue = "geojson") format: String,
         @RequestParam("limit", defaultValue = "2000") limit: Int,
         @RequestParam("cursor", required = false) cursor: String?,
-    ): ResponseEntity<Any> {
+    ): ApiResult<TracePointsResponse> {
         if (xUserId != null && xUserId != userId) return forbidden()
         if (start >= end) {
             return badRequest("start 必须早于 end")
@@ -87,7 +93,10 @@ class TraceQueryController(
         val pointCursor =
             if (cursor != null) {
                 try {
-                    codec.decode(cursor, TracePointCursor::class.java)
+                    codec.decode(cursor, TracePointCursor::class.java).also {
+                        // 游标绑定签发时的 userId：跨用户复用会让窗口数据静默缺一段，必须拒绝而非错位翻页
+                        if (it.userId != null && it.userId != userId) throw InvalidCursorException("游标与请求用户不一致")
+                    }
                 } catch (ex: InvalidCursorException) {
                     return badRequest(ex.message ?: "非法分页游标")
                 }
@@ -100,7 +109,7 @@ class TraceQueryController(
         val startIso = start.toString()
         val endIso = end.toString()
         if (outputFormat == TraceQueryFormat.GEOJSON) {
-            return ResponseEntity.ok(
+            return apiOk<TracePointsResponse>(
                 TracePointsGeojsonResponse(
                     userId = userId,
                     start = startIso,
@@ -121,7 +130,7 @@ class TraceQueryController(
                 ),
             )
         }
-        return ResponseEntity.ok(
+        return apiOk<TracePointsResponse>(
             TracePointsCompactResponse(
                 userId = userId,
                 start = startIso,
@@ -163,7 +172,7 @@ class TraceQueryController(
         @RequestParam("format", defaultValue = "wkt") format: String,
         @RequestParam("limit", defaultValue = "500") limit: Int,
         @RequestParam("cursor", required = false) cursor: String?,
-    ): ResponseEntity<Any> {
+    ): ApiResult<TraceSegmentsResponse> {
         // 网关注入 X-User-Id；缺失时按本地开发环境放行，存在但不一致即拒绝串号。
         if (xUserId != null && xUserId != userId) return forbidden()
         if (start >= end) {
@@ -186,14 +195,16 @@ class TraceQueryController(
         val segmentCursor =
             if (cursor != null) {
                 try {
-                    codec.decode(cursor, TraceSegmentCursor::class.java)
+                    codec.decode(cursor, TraceSegmentCursor::class.java).also {
+                        if (it.userId != null && it.userId != userId) throw InvalidCursorException("游标与请求用户不一致")
+                    }
                 } catch (ex: InvalidCursorException) {
                     return badRequest(ex.message ?: "非法分页游标")
                 }
             } else {
                 null
             }
-        return ResponseEntity.ok(
+        return apiOk(
             segmentQueryService.listSegments(
                 userId = userId,
                 start = start,
@@ -223,7 +234,7 @@ class TraceQueryController(
         @RequestParam("zoom", defaultValue = "15") zoom: Int,
         @RequestParam("maxPoints", defaultValue = "500") maxPoints: Int,
         @RequestParam("withAttrs", defaultValue = "false") withAttrs: Boolean,
-    ): ResponseEntity<Any> {
+    ): ApiResult<PlaybackResponse> {
         if (xUserId != null && xUserId != userId) return forbidden()
         if (start >= end) {
             return badRequest("start 必须早于 end")
@@ -237,7 +248,7 @@ class TraceQueryController(
         if (maxPoints <= 0) {
             return badRequest("maxPoints 必须大于 0")
         }
-        return ResponseEntity.ok(
+        return apiOk(
             playbackQueryService.playback(userId, start, end, zoom, maxPoints, withAttrs),
         )
     }
@@ -256,7 +267,7 @@ class TraceQueryController(
         @RequestParam("start") @DateTimeFormat(iso = DateTimeFormat.ISO.DATE_TIME) start: Instant,
         @RequestParam("end") @DateTimeFormat(iso = DateTimeFormat.ISO.DATE_TIME) end: Instant,
         @RequestParam("byMode", defaultValue = "true") byMode: Boolean,
-    ): ResponseEntity<Any> {
+    ): ApiResult<DistanceResponse> {
         if (xUserId != null && xUserId != userId) return forbidden()
         if (start >= end) {
             return badRequest("start 必须早于 end")
@@ -266,17 +277,19 @@ class TraceQueryController(
         }
         val result = distanceQueryService.distance(userId, start, end, byMode)
         return if (result.degraded) {
-            ResponseEntity.ok().header(DEGRADED_HEADER, "true").body(result.response)
+            apiOk(
+                status = HttpStatus.OK,
+                data = result.response,
+                headers = HttpHeaders().apply { set(DEGRADED_HEADER, "true") },
+            )
         } else {
-            ResponseEntity.ok(result.response)
+            apiOk(result.response)
         }
     }
 
-    private fun badRequest(message: String): ResponseEntity<Any> =
-        ResponseEntity.badRequest().body(apiError(ApiErrorCode.VALIDATION_ERROR, message))
+    private fun <T> badRequest(message: String): ApiResult<T> = apiError(HttpStatus.BAD_REQUEST, ApiErrorCode.VALIDATION_ERROR, message)
 
-    private fun forbidden(): ResponseEntity<Any> =
-        ResponseEntity.status(HttpStatus.FORBIDDEN).body(apiError(ApiErrorCode.FORBIDDEN, "X-User-Id 与 userId 不一致"))
+    private fun <T> forbidden(): ApiResult<T> = apiError(HttpStatus.FORBIDDEN, ApiErrorCode.FORBIDDEN, "X-User-Id 与 userId 不一致")
 
     private companion object {
         const val MAX_TRACE_SPAN_DAYS = 7L

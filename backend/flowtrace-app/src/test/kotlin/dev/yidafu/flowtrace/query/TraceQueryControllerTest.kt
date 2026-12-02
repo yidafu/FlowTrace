@@ -11,13 +11,13 @@ import dev.yidafu.flowtrace.query.service.PlaybackQueryService
 import dev.yidafu.flowtrace.query.service.SegmentQueryService
 import dev.yidafu.flowtrace.query.service.TracePointPage
 import dev.yidafu.flowtrace.query.service.TraceQueryService
-import dev.yidafu.flowtrace.query.web.CursorCodec
 import dev.yidafu.flowtrace.query.web.TraceSimplifier
 import dev.yidafu.flowtrace.shared.model.SegmentKind
 import dev.yidafu.flowtrace.shared.model.TracePoint
 import dev.yidafu.flowtrace.shared.persistence.repository.TracePointCursor
 import dev.yidafu.flowtrace.shared.persistence.repository.TraceSegmentCursor
-import dev.yidafu.flowtrace.shared.web.ApiErrorResponse
+import dev.yidafu.flowtrace.shared.web.ApiResponse
+import dev.yidafu.flowtrace.shared.web.CursorCodec
 import org.mockito.Mockito
 import org.springframework.http.HttpStatus
 import java.time.Instant
@@ -91,7 +91,7 @@ class TraceQueryControllerTest {
             )
         cases.forEach { result ->
             assertEquals(HttpStatus.BAD_REQUEST, result.statusCode)
-            assertEquals("VALIDATION_ERROR", (result.body as ApiErrorResponse).error.code)
+            assertEquals("VALIDATION_ERROR", (result.body as ApiResponse<*>).code)
         }
     }
 
@@ -100,7 +100,7 @@ class TraceQueryControllerTest {
         val result = pointCall(xUserId = "u-2")
 
         assertEquals(HttpStatus.FORBIDDEN, result.statusCode)
-        assertEquals("FORBIDDEN", (result.body as ApiErrorResponse).error.code)
+        assertEquals("FORBIDDEN", (result.body as ApiResponse<*>).code)
     }
 
     @Test
@@ -108,7 +108,7 @@ class TraceQueryControllerTest {
         val result = pointCall()
 
         assertEquals(HttpStatus.OK, result.statusCode)
-        val body = result.body as TracePointsGeojsonResponse
+        val body = (result.body as ApiResponse<*>).data as TracePointsGeojsonResponse
         assertEquals("u-1", body.userId)
         assertEquals(START.toString(), body.start)
         assertEquals(END.toString(), body.end)
@@ -128,7 +128,7 @@ class TraceQueryControllerTest {
         val result = pointCall(format = "compact")
 
         assertEquals(HttpStatus.OK, result.statusCode)
-        val body = result.body as TracePointsCompactResponse
+        val body = (result.body as ApiResponse<*>).data as TracePointsCompactResponse
         assertEquals("compact", body.format)
         assertEquals(listOf(listOf(point.tsMs, point.latQ.toLong(), point.lngQ.toLong())), body.points)
         assertEquals(1, body.returnedPoints)
@@ -163,7 +163,7 @@ class TraceQueryControllerTest {
             )
         cases.forEach { result ->
             assertEquals(HttpStatus.BAD_REQUEST, result.statusCode)
-            assertEquals("VALIDATION_ERROR", (result.body as ApiErrorResponse).error.code)
+            assertEquals("VALIDATION_ERROR", (result.body as ApiResponse<*>).code)
         }
     }
 
@@ -172,7 +172,7 @@ class TraceQueryControllerTest {
         val result = call(xUserId = "u-2")
 
         assertEquals(HttpStatus.FORBIDDEN, result.statusCode)
-        assertEquals("FORBIDDEN", (result.body as ApiErrorResponse).error.code)
+        assertEquals("FORBIDDEN", (result.body as ApiResponse<*>).code)
     }
 
     @Test
@@ -182,7 +182,7 @@ class TraceQueryControllerTest {
         val result = call(kind = "stay", format = "geojson", limit = 10, cursor = codec.encode(cursor))
 
         assertEquals(HttpStatus.OK, result.statusCode)
-        assertTrue(result.body === response)
+        assertTrue((result.body as ApiResponse<*>).data === response)
         val invocation = Mockito.mockingDetails(segmentQueryService).invocations.last()
         // 这里看的是服务方法 invocation（9 个参数），不是控制器方法（10 个参数）。
         assertEquals(cursor, invocation.getArgument<Any>(8))
@@ -204,7 +204,7 @@ class TraceQueryControllerTest {
             )
         cases.forEach { result ->
             assertEquals(HttpStatus.BAD_REQUEST, result.statusCode)
-            assertEquals("VALIDATION_ERROR", (result.body as ApiErrorResponse).error.code)
+            assertEquals("VALIDATION_ERROR", (result.body as ApiResponse<*>).code)
         }
     }
 
@@ -213,7 +213,7 @@ class TraceQueryControllerTest {
         val result = playbackCall(xUserId = "u-2")
 
         assertEquals(HttpStatus.FORBIDDEN, result.statusCode)
-        assertEquals("FORBIDDEN", (result.body as ApiErrorResponse).error.code)
+        assertEquals("FORBIDDEN", (result.body as ApiResponse<*>).code)
     }
 
     @Test
@@ -221,7 +221,7 @@ class TraceQueryControllerTest {
         val result = playbackCall(zoom = 17, maxPoints = 300, withAttrs = true)
 
         assertEquals(HttpStatus.OK, result.statusCode)
-        assertTrue(result.body === playbackResponse)
+        assertTrue((result.body as ApiResponse<*>).data === playbackResponse)
         val invocation = Mockito.mockingDetails(playbackQueryService).invocations.last()
         assertEquals("u-1", invocation.getArgument<String>(0))
         assertEquals(17, invocation.getArgument<Int>(3))
@@ -240,7 +240,7 @@ class TraceQueryControllerTest {
             )
         cases.forEach { result ->
             assertEquals(HttpStatus.BAD_REQUEST, result.statusCode)
-            assertEquals("VALIDATION_ERROR", (result.body as ApiErrorResponse).error.code)
+            assertEquals("VALIDATION_ERROR", (result.body as ApiResponse<*>).code)
         }
     }
 
@@ -249,7 +249,7 @@ class TraceQueryControllerTest {
         val result = distanceCall(xUserId = "u-2")
 
         assertEquals(HttpStatus.FORBIDDEN, result.statusCode)
-        assertEquals("FORBIDDEN", (result.body as ApiErrorResponse).error.code)
+        assertEquals("FORBIDDEN", (result.body as ApiResponse<*>).code)
     }
 
     @Test
@@ -257,7 +257,7 @@ class TraceQueryControllerTest {
         val result = distanceCall(byMode = false)
 
         assertEquals(HttpStatus.OK, result.statusCode)
-        assertTrue(result.body === distanceResponse)
+        assertTrue((result.body as ApiResponse<*>).data === distanceResponse)
         assertEquals(null, result.headers.getFirst("X-FlowTrace-Degraded"))
         val invocation = Mockito.mockingDetails(distanceQueryService).invocations.last()
         assertEquals(false, invocation.getArgument<Boolean>(3))

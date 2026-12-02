@@ -4,11 +4,11 @@ import dev.yidafu.flowtrace.query.dto.BoundingBox
 import dev.yidafu.flowtrace.query.dto.TraceSegment
 import dev.yidafu.flowtrace.query.dto.TraceSegmentFormat
 import dev.yidafu.flowtrace.query.dto.TraceSegmentsResponse
-import dev.yidafu.flowtrace.query.web.CursorCodec
 import dev.yidafu.flowtrace.shared.model.SegmentKind
 import dev.yidafu.flowtrace.shared.persistence.repository.TraceSegmentCursor
 import dev.yidafu.flowtrace.shared.persistence.repository.TraceSegmentRepository
 import dev.yidafu.flowtrace.shared.persistence.repository.TraceSegmentRow
+import dev.yidafu.flowtrace.shared.web.CursorCodec
 import org.locationtech.jts.io.WKTReader
 import org.springframework.stereotype.Service
 import java.time.Instant
@@ -51,7 +51,8 @@ class SegmentQueryService(
         val page = if (hasMore) rows.take(limit) else rows
         val nextCursor =
             if (hasMore) {
-                page.lastOrNull()?.let { codec.encode(TraceSegmentCursor(it.startTsMs, it.segmentId)) }
+                // 游标内嵌签发时的 userId：控制器解码后与请求 userId 比对，跨用户复用即 400
+                page.lastOrNull()?.let { codec.encode(TraceSegmentCursor(it.startTsMs, it.segmentId, userId)) }
             } else {
                 null
             }

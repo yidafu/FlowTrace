@@ -18,4 +18,4 @@ data class TracePointsCompactResponse(
     val originalPoints: Int,
     val nextCursor: String?,
     val hasMore: Boolean,
-)
+) : TracePointsResponse

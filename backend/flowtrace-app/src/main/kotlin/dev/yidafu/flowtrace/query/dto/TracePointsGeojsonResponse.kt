@@ -30,4 +30,4 @@ data class TracePointsGeojsonResponse(
     val originalPoints: Int,
     val nextCursor: String?,
     val hasMore: Boolean,
-)
+) : TracePointsResponse
