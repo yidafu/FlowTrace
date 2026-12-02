@@ -111,12 +111,29 @@ class TraceBatchListener(
                                 payload.size,
                                 e,
                             )
+                            // 批体坏了，但 bId 头与消息体无关（ingest 无条件写入）：从 header 取回
+                            // batchId 回写台账 DLQ 并供 admin 重放（06 §3.7），否则这条死信在
+                            // DLQ 列表（只列 status=DLQ）与重放里双盲
+                            val headerBatchId =
+                                record
+                                    .headers()
+                                    .lastHeader(HEADER_BATCH_ID)
+                                    ?.let { runCatching { UUID.fromString(String(it.value(), Charsets.UTF_8)) }.getOrNull() }
+                            if (headerBatchId == null) {
+                                log.error(
+                                    "protobuf 解析失败且 bId 头缺失/非法，无法回写台账 DLQ（人工按 partition/offset 对账）: partition={}, offset={}",
+                                    record.partition(),
+                                    record.offset(),
+                                )
+                            }
                             dlqPublisher.publish(
                                 key = record.key(),
                                 payload = payload,
                                 errorCode = INVALID_PROTOBUF,
                                 errorMessage = e.message,
+                                batchId = headerBatchId?.toString(),
                             )
+                            headerBatchId?.let { batchStatus.markDlq(it, INVALID_PROTOBUF) }
                             continue
                         }
                     val batchId = parseBatchIdOrNull(message.batchId)
@@ -250,6 +267,9 @@ class TraceBatchListener(
         /** cycle 墙钟告警阈值（07 §5：processor 批处理 > 5s 打 WARN）。 */
         const val SLOW_BATCH_WARN_MS = 5_000L
         const val NANOS_PER_MILLI = 1_000_000L
+
+        /** Kafka 消息头：batchId（与 TraceBatchProducer 的写入契约同值；各模块按惯例各自持常量）。 */
+        const val HEADER_BATCH_ID = "bId"
 
         /** 不可重试错误码（DLQ 头的 `error.code`，06 §3.7）。 */
         const val INVALID_PROTOBUF = "INVALID_PROTOBUF"

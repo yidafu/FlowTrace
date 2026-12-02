@@ -7,9 +7,11 @@ import org.apache.kafka.clients.consumer.ConsumerConfig.VALUE_DESERIALIZER_CLASS
 import org.apache.kafka.common.serialization.ByteArrayDeserializer
 import org.apache.kafka.common.serialization.StringDeserializer
 import org.springframework.beans.factory.ObjectProvider
+import org.springframework.beans.factory.annotation.Qualifier
 import org.springframework.boot.kafka.autoconfigure.DefaultKafkaConsumerFactoryCustomizer
 import org.springframework.context.annotation.Bean
 import org.springframework.context.annotation.Configuration
+import org.springframework.context.annotation.Primary
 import org.springframework.kafka.config.ConcurrentKafkaListenerContainerFactory
 import org.springframework.kafka.core.ConsumerFactory
 import org.springframework.kafka.core.DefaultKafkaConsumerFactory
@@ -43,6 +45,7 @@ class ProcessorKafkaConfig(
      * 的确定性派生吸收）。
      */
     @Bean
+    @Primary
     fun traceProcessorConsumerFactory(
         // Kafka 客户端指标（kafka_consumer_*，含 records-lag-max）由 Boot 的
         // KafkaMetricsAutoConfiguration 以 customizer 形式提供，但它只 apply 到自己建的工厂上。
@@ -81,18 +84,19 @@ class ProcessorKafkaConfig(
      * 并发大于分区数只会空转；小于分区数则部分分区排在后头消费，实时性变差。
      */
     @Bean
-    fun traceProcessorContainerFactory(cf: ConsumerFactory<String, ByteArray>) =
-        ConcurrentKafkaListenerContainerFactory<String, ByteArray>().apply {
-            setConsumerFactory(cf)
-            setConcurrency(props.concurrency)
-            containerProperties.ackMode = ContainerProperties.AckMode.MANUAL
-            // batch 监听必须显式声明：仅靠方法签名 List<ConsumerRecord> 在 spring-kafka 4.x 下
-            // 不会被识别为 batch（2026-11-21 实测：容器走了 record 路径，把 payload 字节当
-            // ConsumerRecord 传入 → 每条 ClassCastException，且退避耗尽后被跳过丢批）。
-            // 显式 setBatchListener 后，一次 poll 的记录整批进监听器（08 §4 合并写的前提）。
-            setBatchListener(true)
-            setCommonErrorHandler(traceProcessorErrorHandler())
-        }
+    fun traceProcessorContainerFactory(
+        @Qualifier("traceProcessorConsumerFactory") cf: ConsumerFactory<String, ByteArray>,
+    ) = ConcurrentKafkaListenerContainerFactory<String, ByteArray>().apply {
+        setConsumerFactory(cf)
+        setConcurrency(props.concurrency)
+        containerProperties.ackMode = ContainerProperties.AckMode.MANUAL
+        // batch 监听必须显式声明：仅靠方法签名 List<ConsumerRecord> 在 spring-kafka 4.x 下
+        // 不会被识别为 batch（2026-11-21 实测：容器走了 record 路径，把 payload 字节当
+        // ConsumerRecord 传入 → 每条 ClassCastException，且退避耗尽后被跳过丢批）。
+        // 显式 setBatchListener 后，一次 poll 的记录整批进监听器（08 §4 合并写的前提）。
+        setBatchListener(true)
+        setCommonErrorHandler(traceProcessorErrorHandler())
+    }
 
     /**
      * 可重试异常「永不放弃」：不给 recoverer + 退避没有上限，容器会 seek 回原 offset 反复重试，

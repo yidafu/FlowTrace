@@ -29,7 +29,10 @@ class ProcessorProperties {
      */
     var bootstrapServers: String = "localhost:9092"
 
-    /** 消费组：与 `realtime-group` 分开，避免多模块单体里两套消费逻辑撞组（06 §3.1）。 */
+    /**
+     * 消费组：`trace.batch.v1` 现在只有本组消费（原 `realtime-group` 已随 D20 删除），
+     * 组名独立仍是为了将来加旁路消费方时不撞组（06 §3.1）。
+     */
     var consumerGroup: String = "processor-group"
 
     /**
