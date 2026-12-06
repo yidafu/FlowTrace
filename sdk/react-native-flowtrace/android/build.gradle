@@ -31,6 +31,18 @@ android {
   }
 }
 
+repositories {
+  // KMP core AAR 联调走 mavenLocal（sdk/flowtrace-kmp `./gradlew publishToMavenLocal` 出件）
+  mavenLocal()
+  google()
+  mavenCentral()
+}
+
 dependencies {
   implementation "com.facebook.react:react-android"
+  // KMP 核心 SDK（采集/队列/双通道调度/编码/上报全在 core，壳只做控制面转发，05 §1.2）
+  implementation "dev.yidafu.flowtrace:flowtrace-sdk-android:0.1.0"
+  // AAR 的 .module 元数据里 kotlinx.* 是 implementation 作用域（不上编译类路径），壳里显式声明
+  implementation "org.jetbrains.kotlinx:kotlinx-coroutines-core:1.10.2"
+  implementation "org.jetbrains.kotlinx:kotlinx-serialization-json:1.9.0"
 }

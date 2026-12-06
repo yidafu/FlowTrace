@@ -72,5 +72,8 @@ lib/
 ios/generated
 android/generated
 
+# vendored KMP core 产物（05 §10.8，由 podspec prepare_command 从 sdk/flowtrace-kmp 构建产出拷入）
+ios/Frameworks/
+
 # React Native Nitro Modules
 nitrogen/

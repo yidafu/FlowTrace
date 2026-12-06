@@ -6,7 +6,7 @@
   "types": "./lib/typescript/src/index.d.ts",
   "exports": {
     ".": {
-      "react-native-flowtrace-source": "./src/index.tsx",
+      "react-native-flowtrace-source": "./src/index.ts",
       "types": "./lib/typescript/src/index.d.ts",
       "default": "./lib/module/index.js"
     },
@@ -21,6 +21,7 @@
     "*.podspec",
     "react-native.config.js",
     "!ios/build",
+    "!ios/Frameworks",
     "!android/build",
     "!android/gradle",
     "!android/gradlew",
@@ -37,8 +38,7 @@
     "prepare": "bob build",
     "typecheck": "tsc",
     "lint": "eslint \"**/*.{js,ts,tsx}\"",
-    "test": "jest",
-    "proto:generate": "buf generate"
+    "test": "jest"
   },
   "keywords": [
     "react-native",
@@ -59,8 +59,6 @@
     "registry": "https://registry.npmjs.org/"
   },
   "devDependencies": {
-    "@bufbuild/buf": "^1.75.0",
-    "@bufbuild/protoc-gen-es": "^2.17.0",
     "@eslint/compat": "^2.1.1",
     "@eslint/eslintrc": "^3.3.7",
     "@eslint/js": "^9.39.5",
@@ -85,9 +83,6 @@
   "peerDependencies": {
     "react": "*",
     "react-native": "*"
-  },
-  "dependencies": {
-    "@bufbuild/protobuf": "^2.17.0"
   },
   "workspaces": [
     "example"

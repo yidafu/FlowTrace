@@ -1,17 +1,13 @@
 # react-native-flowtrace
 
-FlowTrace 轨迹采集与上报 React Native SDK。
+FlowTrace 轨迹采集与上报 React Native 接入壳（docs/design/05-sdk.md，决策 D21~D24）。
 
-负责 App 端轨迹链路的端侧部分：**定位采集 → 本地队列缓存 → 批量压缩上报**，为巡检等业务提供轨迹佐证。SDK 只做轨迹采集与上报，**不承担巡检业务逻辑**——巡检业务通过 `taskId/sessionId` 关联消费轨迹结果，不侵入上报主链路。
+**架构**：KMP 核心（`sdk/flowtrace-kmp`，采集/采样/队列/双通道调度/编码/上报全在其中）+ RN 薄壳。
+桥面按 D21 只走**控制面 + 事件 + 只读诊断查询 + token 请求/响应桥**，轨迹点流与批字节全程原生，
+**永不过桥**；JS 挂起不影响采集与上报主链路。
 
-## 当前状态
-
-工程骨架期（2026-11-17 由 create-react-native-library 0.64 初始化）：
-
-- ✅ 标准 RN 库工程（turbo-module，Android Kotlin + iOS Objective-C，bob 构建，codegen 包名 `dev.yidafu.flowtrace`）
-- ✅ 上报协议生成链路：`proto/trace.proto` → buf + protobuf-es → `src/transport/generated/trace_pb.ts`（生成代码随源码入库）
-- 🚧 核心模块开发中：`src/core/`（采样、批量、重试）、`src/storage/`（SQLite 本地队列）、`src/location/`（定位抽象）、`src/ui/`（轨迹管理页面，可选子入口）
-- `src/index.tsx` 目前仍是脚手架占位代码（multiply 示例），公开 API 待核心模块落地后提供
+> 2026-11-30 P3 落地：旧「策略在 TS」路线（buf + protobuf-es）已废弃删除；JS 契约/TurboModule/双端壳全部对接 KMP core。
+> 轨迹管理页面（`./ui` 子入口，05 §9）未含，按路线单独轮次交付。
 
 ## 安装
 
@@ -19,65 +15,83 @@ FlowTrace 轨迹采集与上报 React Native SDK。
 yarn add react-native-flowtrace
 ```
 
-> 包尚未发布到 npm；发布前请在 monorepo 内通过 workspace 引用（参考 `example/`）。
+包尚未发布 npm，monorepo 内通过 workspace 引用（见 `example/`）。
 
-## 上报协议
+### Android
 
-与 FlowTrace 服务端共用同一协议事实源（仓库根目录 `proto/`），编码链路统一约定为 **Protobuf + Delta + GZIP**，不用 JSON：
+- KMP core AAR 走 mavenLocal 联调（私仓发布后换坐标）：
 
-- **批头基准值**：`TraceBatchHeader.base` 放批首点绝对值（ts 毫秒、经纬度 ×1e7 整数量化），批内点（`TracePointDelta`）做链式增量编码（`cur = prev + delta`）
-- **双通道**：`CHANNEL_REALTIME`（实时，小批 ≤50 点，任意可用网络）/ `CHANNEL_BACKFILL`（补传，大批 ≤500 点，WiFi+充电），互不阻塞
-- **幂等**：`batch_id`（UUIDv7）全局唯一作为幂等键，服务端唯一索引防重
-- **序列化后整体 GZIP**，`POST /v1/traces/batch` 上报，Bearer token 鉴权
-
-协议细节见 [proto/trace.proto](../../proto/trace.proto)；TS 类型由 `yarn proto:generate` 生成到 `src/transport/generated/`。
-
-## 目录结构
-
-```
-src/
-├── core/                  # 采样、批量、重试（开发中）
-├── storage/               # 本地队列抽象（SQLite，开发中）
-├── transport/
-│   └── generated/         # Protobuf ES 生成代码（随源码入库，不手改）
-├── location/              # 定位抽象（开发中）
-├── ui/                    # 轨迹管理页面（可选子入口 ./ui，MapLibre，开发中）
-├── NativeFlowtrace.ts     # TurboModule spec
-└── index.tsx              # 对外导出
-android/                   # 原生 Android 模块（Kotlin，含 Room）
-ios/                       # 原生 iOS 模块（Objective-C）
-example/                   # 示例 App
+```bash
+cd sdk/flowtrace-kmp && ./gradlew publishToMavenLocal   # 出件 dev.yidafu.flowtrace:flowtrace-sdk-android:0.1.0
 ```
 
-## 环境要求
+- 壳依赖 `flowtrace-sdk-android:0.1.0`；KMP AAR 的 manifest 自带 FGS/定位权限声明（merge 进宿主）。
+- 宿主自行引导 `ACCESS_FINE_LOCATION` / `ACCESS_BACKGROUND_LOCATION` 运行时授权。
 
-- React Native 需启用 New Architecture（turbo-module；本仓库以 RN 0.88 + React 19 开发验证）
-- Android minSdk 24
-- iOS 部署目标跟随 RN 模板默认值（`Flowtrace.podspec` 使用 `min_ios_version_supported`）
+### iOS
+
+- podspec vendored `ios/Frameworks/FlowtraceKit.xcframework`（gitignore，不入库）：
+  `pod install` 时若缺件，`prepare_command` 自动从 `sdk/flowtrace-kmp/flowtrace-sdk/build/XCFrameworks/release/` 拷入；
+  两处皆缺则报错并给出构建命令（不在 pod install 里隐式跑 gradle）：
+
+```bash
+cd sdk/flowtrace-kmp && DEVELOPER_DIR=/应用程序/Xcode.app ./gradlew :flowtrace-sdk:assembleFlowtraceKitXCFramework
+```
+
+- 宿主 `Info.plist` 必需项（05 §10.2）：`NSLocationWhenInUseUsageDescription`、
+  `NSLocationAlwaysAndWhenInUseUsageDescription`、`NSMotionUsageDescription`、
+  `UIBackgroundModes`（`location`/`fetch`/`processing`）、`BGTaskSchedulerPermittedIdentifiers`
+  （`dev.yidafu.flowtrace.refresh`、`dev.yidafu.flowtrace.backfill`）。
+
+## 用法
+
+```ts
+import { createFlowTrace } from 'react-native-flowtrace';
+
+const ft = createFlowTrace({
+  endpoint: 'https://api.example.com/v1',
+  deviceId: '…',               // 安装级稳定 ID
+  userId: 'user-123',          // 批头必填，须与网关注入 X-User-Id（JWT sub）一致；全链路 String
+  tokenProvider: async () => getTokenFromLoginState(), // JWT 获取/刷新；只存 JS 侧，永不过桥
+  // sampling/realtime/backfill/queue 可选部分覆盖；缺省由 KMP 兜底（05 §2.2）
+});
+
+await ft.start({ sessionId: '…', taskId: '…' });
+const off = ft.on('error', (e) => console.warn(e));
+const page = await ft.inspect.queryPoints({ status: ['PENDING'], limit: 50 });
+await ft.flush('backfill', { force: true });  // 跳过 WiFi/充电准入（管理动作）
+await ft.stop();                              // 队列保留
+```
+
+事件 6 类透出宿主：`status / queue-depth / upload / mode / geofence / error`；
+`token-request` 为桥内部事件（门面消费 tokenProvider 后经 `resolveToken` 回应），不透出。
+
+## 宿主 AppDelegate（仅 iOS）
+
+BGTask 注册有 `didFinishLaunching` **时序硬约束**，必须原生早期调用（JS 侧调用已过晚）：
+
+```objc
+#import <Flowtrace/FlowtraceBootstrap.h>
+
+- (BOOL)application:(UIApplication *)app
+    didFinishLaunchingWithOptions:(NSDictionary *)launchOptions {
+  [[FlowtraceBootstrap shared] registerBackgroundTasks];           // BGAppRefresh + BGProcessing
+  [[FlowtraceBootstrap shared] handleLaunchOptions:launchOptions]; // 围栏冷启动交付
+  return YES;
+}
+```
+
+前后台生命周期由壳层 UIApplication 通知自动转发 SDK `mark()`，宿主无需处理；
+原生（非 RN）宿主集成直接用 KMP 工厂，见 `sdk/flowtrace-kmp/README.md`。
 
 ## 开发
 
-SDK 位于 FlowTrace monorepo 的 `sdk/react-native-flowtrace/`，使用 yarn 4 workspace。
-
 ```sh
-yarn install            # 安装依赖
-yarn prepare            # bob 构建 → lib/（gitignore，不手改）
-yarn typecheck          # TS 类型检查
-yarn lint               # ESLint
-yarn test               # Jest
-yarn proto:generate     # Protobuf TS 生成（buf + protobuf-es）
-yarn example ios        # 运行示例 App（iOS）
-yarn example android    # 运行示例 App（Android）
+yarn install && yarn prepare   # bob 出 lib/
+yarn typecheck / lint / test   # 门面单测 mock 原生桥
+cd example/android && ./gradlew assembleDebug   # 原生编译级验证（codegen + AAR 链接 + Kotlin 壳）
 ```
 
-> 协议文件改动不要直接编辑 `src/transport/generated/`，改仓库根目录 `proto/` 后重新生成。涉及协议或数据模型的改动需同步评估服务端、SDK、存储三端兼容性。
-
-## Contributing
-
-- [Development workflow](CONTRIBUTING.md#development-workflow)
-- [Sending a pull request](CONTRIBUTING.md#sending-a-pull-request)
-- [Code of conduct](CODE_OF_CONDUCT.md)
-
-## License
-
-MIT
+TurboModule spec 在 `src/NativeFlowtrace.ts`（桥面方法表 05 §2.4；codegen 的 filterJSFile
+要求 spec 文件名以 `Native` 开头）；codegen 配置在 `package.json`
+（`FlowtraceSpec`，jsSrcsDir `src`，Android 包名 `dev.yidafu.flowtrace`）。

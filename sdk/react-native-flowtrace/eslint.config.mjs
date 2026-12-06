@@ -24,6 +24,6 @@ export default defineConfig([
     },
   },
   {
-    ignores: ['node_modules/', 'lib/', 'example/dist/', 'src/transport/generated/'],
+    ignores: ['node_modules/', 'lib/', 'example/dist/', 'ios/Frameworks/'],
   },
 ]);
