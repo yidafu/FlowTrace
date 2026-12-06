@@ -1,0 +1,14 @@
+root = true
+
+[*.{kt,kts}]
+charset = utf-8
+end_of_line = lf
+indent_style = space
+indent_size = 4
+insert_final_newline = true
+max_line_length = 140
+
+# 生成代码（Wire / SQLDelight，build/ 下不入库）不参与 ktlint 规则
+[{**/build/generated/**.kt,**/generated/**.kt}]
+ktlint_standard = disabled
+ktlint_experimental = disabled
