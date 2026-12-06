@@ -1,0 +1,11 @@
+{
+  "name": "unsorted",
+  "description": "批内点未按 ts 升序（d_ts < 0）",
+  "header": {
+    "batchId": "0192c40a-7000-7000-8000-000000000102",
+    "schemaVersion": "1.0",
+    "channel": 1
+  },
+  "expectedError": "TS_NOT_SORTED",
+  "sha256ProtobufRaw": "a1c42152526916584ca4b73d5d03a02d0a887b5657a205c3ec73a78449a0ebdd"
+}

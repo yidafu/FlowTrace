@@ -1,0 +1,271 @@
+{
+  "name": "walk-20",
+  "description": "20 点步行实时批（≤50 点上限内；含 flags 0x04/0x10）",
+  "header": {
+    "batchId": "0192c40a-7000-7000-8000-000000000002",
+    "schemaVersion": "1.0",
+    "deviceId": "device-golden-0001",
+    "userId": "user-golden-0001",
+    "sessionId": "0192c40a-7000-7000-8000-0000000000ff",
+    "taskId": "task-golden-0001",
+    "channel": 1,
+    "clientTsMs": 1735690599999,
+    "base": {
+      "tsMs": 1735689600000,
+      "latQ": 399085786,
+      "lngQ": 1163973210
+    },
+    "sdk": {
+      "sdkVersion": "0.1.0",
+      "appVersion": "1.0.0",
+      "platform": "android",
+      "osVersion": "34",
+      "model": "Pixel 8"
+    }
+  },
+  "expectedPoints": [
+    {
+      "tsMs": 1735689600000,
+      "latQ": 399085786,
+      "lngQ": 1163973210,
+      "accuracyCm": 819,
+      "speedMps": 1.02,
+      "bearingDeg": 228,
+      "altitudeCm": 3526,
+      "source": 1,
+      "flags": 0
+    },
+    {
+      "tsMs": 1735689620000,
+      "latQ": 399084315,
+      "lngQ": 1163970011,
+      "accuracyCm": 756,
+      "speedMps": 1.59,
+      "bearingDeg": 239,
+      "altitudeCm": 3515,
+      "source": 1,
+      "flags": 0
+    },
+    {
+      "tsMs": 1735689640000,
+      "latQ": 399083470,
+      "lngQ": 1163967078,
+      "accuracyCm": 2469,
+      "speedMps": 1.34,
+      "bearingDeg": 249,
+      "altitudeCm": 3517,
+      "source": 1,
+      "flags": 0
+    },
+    {
+      "tsMs": 1735689660000,
+      "latQ": 399082884,
+      "lngQ": 1163964812,
+      "accuracyCm": 1214,
+      "speedMps": 1.02,
+      "bearingDeg": 251,
+      "altitudeCm": 3531,
+      "source": 1,
+      "flags": 4
+    },
+    {
+      "tsMs": 1735689680000,
+      "latQ": 399081568,
+      "lngQ": 1163961692,
+      "accuracyCm": 1539,
+      "speedMps": 1.52,
+      "bearingDeg": 241,
+      "altitudeCm": 3543,
+      "source": 1,
+      "flags": 0
+    },
+    {
+      "tsMs": 1735689700000,
+      "latQ": 399079965,
+      "lngQ": 1163958315,
+      "accuracyCm": 1053,
+      "speedMps": 1.7,
+      "bearingDeg": 238,
+      "altitudeCm": 3529,
+      "source": 1,
+      "flags": 0
+    },
+    {
+      "tsMs": 1735689720000,
+      "latQ": 399078636,
+      "lngQ": 1163955704,
+      "accuracyCm": 1778,
+      "speedMps": 1.34,
+      "bearingDeg": 236,
+      "altitudeCm": 3453,
+      "source": 1,
+      "flags": 0
+    },
+    {
+      "tsMs": 1735689740000,
+      "latQ": 399077873,
+      "lngQ": 1163953393,
+      "accuracyCm": 796,
+      "speedMps": 1.07,
+      "bearingDeg": 246,
+      "altitudeCm": 3485,
+      "source": 1,
+      "flags": 0
+    },
+    {
+      "tsMs": 1735689760000,
+      "latQ": 399075744,
+      "lngQ": 1163950610,
+      "accuracyCm": 2281,
+      "speedMps": 1.68,
+      "bearingDeg": 225,
+      "altitudeCm": 3508,
+      "source": 1,
+      "flags": 0
+    },
+    {
+      "tsMs": 1735689780000,
+      "latQ": 399074009,
+      "lngQ": 1163949378,
+      "accuracyCm": 1950,
+      "speedMps": 1.1,
+      "bearingDeg": 208,
+      "altitudeCm": 3450,
+      "source": 1,
+      "flags": 0
+    },
+    {
+      "tsMs": 1735689800000,
+      "latQ": 399071983,
+      "lngQ": 1163947274,
+      "accuracyCm": 1881,
+      "speedMps": 1.44,
+      "bearingDeg": 218,
+      "altitudeCm": 3513,
+      "source": 1,
+      "flags": 0
+    },
+    {
+      "tsMs": 1735689820000,
+      "latQ": 399070038,
+      "lngQ": 1163946339,
+      "accuracyCm": 684,
+      "speedMps": 1.15,
+      "bearingDeg": 200,
+      "altitudeCm": 3445,
+      "source": 1,
+      "flags": 0
+    },
+    {
+      "tsMs": 1735689840000,
+      "latQ": 399067581,
+      "lngQ": 1163944739,
+      "accuracyCm": 1353,
+      "speedMps": 1.53,
+      "bearingDeg": 206,
+      "altitudeCm": 3550,
+      "source": 1,
+      "flags": 0
+    },
+    {
+      "tsMs": 1735689860000,
+      "latQ": 399065719,
+      "lngQ": 1163945460,
+      "accuracyCm": 1538,
+      "speedMps": 1.08,
+      "bearingDeg": 163,
+      "altitudeCm": 3498,
+      "source": 1,
+      "flags": 0
+    },
+    {
+      "tsMs": 1735689880000,
+      "latQ": 399063285,
+      "lngQ": 1163947013,
+      "accuracyCm": 1258,
+      "speedMps": 1.51,
+      "bearingDeg": 153,
+      "altitudeCm": 3525,
+      "source": 1,
+      "flags": 0
+    },
+    {
+      "tsMs": 1735689900000,
+      "latQ": 399061181,
+      "lngQ": 1163947760,
+      "accuracyCm": 692,
+      "speedMps": 1.21,
+      "bearingDeg": 164,
+      "altitudeCm": 3517,
+      "source": 1,
+      "flags": 0
+    },
+    {
+      "tsMs": 1735689920000,
+      "latQ": 399058751,
+      "lngQ": 1163949321,
+      "accuracyCm": 2293,
+      "speedMps": 1.51,
+      "bearingDeg": 153,
+      "altitudeCm": 3488,
+      "source": 1,
+      "flags": 0
+    },
+    {
+      "tsMs": 1735689940000,
+      "latQ": 399056834,
+      "lngQ": 1163950686,
+      "accuracyCm": 1299,
+      "speedMps": 1.22,
+      "bearingDeg": 151,
+      "altitudeCm": 3527,
+      "source": 1,
+      "flags": 0
+    },
+    {
+      "tsMs": 1735689960000,
+      "latQ": 399054836,
+      "lngQ": 1163952072,
+      "accuracyCm": 531,
+      "speedMps": 1.26,
+      "bearingDeg": 151,
+      "altitudeCm": 3543,
+      "source": 1,
+      "flags": 0
+    },
+    {
+      "tsMs": 1735689980000,
+      "latQ": 399052951,
+      "lngQ": 1163953674,
+      "accuracyCm": 1496,
+      "speedMps": 1.25,
+      "bearingDeg": 146,
+      "altitudeCm": 3448,
+      "source": 1,
+      "flags": 16
+    }
+  ],
+  "expectedPointIds": [
+    "f438bb79-5ac9-53b5-a02b-39d49b7247ad",
+    "caa0979f-0dfd-5017-a5d9-bad1806132c0",
+    "fd87fe24-adcd-52e0-947e-7dcd7313e627",
+    "280707e4-03da-577b-93e2-7c255a91907a",
+    "ba624367-4e0a-5b55-ac39-6cf57d40013b",
+    "43a99787-8a1b-5223-896d-de994b86c8b4",
+    "1f8b78cb-ad23-5429-9048-4da1f37d3399",
+    "e1f6224e-69ae-536b-9d5f-e45c509ec5eb",
+    "7104b902-b348-5a12-86c0-c954e13b112b",
+    "dd033d18-540e-5406-991e-edd89a44aaf1",
+    "e7d905fe-cae3-5e96-8d75-d2c1e88eb0e6",
+    "4cb2e815-0222-5629-825a-974d34b899e7",
+    "b27db26f-4aae-5587-ae07-40aea5184e03",
+    "7754a221-0aaf-52cf-b86b-39f406ae9b2e",
+    "d85417a3-702a-56b4-a510-c697c8ba2ae7",
+    "8d1887ff-ac23-5fe2-8b4c-f8a3b2c9378b",
+    "2bc7ccb3-21f6-52ab-8111-4e99368046f9",
+    "a2c2fe8f-1b57-58d8-9816-20188db80d3d",
+    "6e163af1-6b79-53ae-aa15-4c3609202866",
+    "0d8387df-1974-5308-b844-8ea4949296d6"
+  ],
+  "sha256ProtobufRaw": "919989c70a96d817c606b71b3e4cbe7d6150a8453271640f3a0c8ea8e5cc3249"
+}

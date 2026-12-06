@@ -1,0 +1,43 @@
+{
+  "name": "single-point",
+  "description": "单点批：批头 base 即唯一点绝对值，三个 delta 全 0（proto3 省略）",
+  "header": {
+    "batchId": "0192c40a-7000-7000-8000-000000000001",
+    "schemaVersion": "1.0",
+    "deviceId": "device-golden-0001",
+    "userId": "user-golden-0001",
+    "sessionId": "0192c40a-7000-7000-8000-0000000000ff",
+    "taskId": "task-golden-0001",
+    "channel": 1,
+    "clientTsMs": 1735690599999,
+    "base": {
+      "tsMs": 1735689600000,
+      "latQ": 399087000,
+      "lngQ": 1163975000
+    },
+    "sdk": {
+      "sdkVersion": "0.1.0",
+      "appVersion": "1.0.0",
+      "platform": "android",
+      "osVersion": "34",
+      "model": "Pixel 8"
+    }
+  },
+  "expectedPoints": [
+    {
+      "tsMs": 1735689600000,
+      "latQ": 399087000,
+      "lngQ": 1163975000,
+      "accuracyCm": 1200,
+      "speedMps": 0.0,
+      "bearingDeg": 0,
+      "altitudeCm": 4300,
+      "source": 1,
+      "flags": 0
+    }
+  ],
+  "expectedPointIds": [
+    "347416ae-cb78-5a8d-8717-f55f33bbd959"
+  ],
+  "sha256ProtobufRaw": "b32da8d5c0884434001a1098f1edfc57ed635e2c1a58b212774ae3f54af2cbea"
+}

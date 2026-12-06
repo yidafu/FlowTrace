@@ -1,0 +1,151 @@
+{
+  "name": "min-deltas",
+  "description": "静止场景：全部 delta 为 0（同 ts 同坐标；服务端折叠相邻相同点，向量保留原始点）",
+  "header": {
+    "batchId": "0192c40a-7000-7000-8000-000000000008",
+    "schemaVersion": "1.0",
+    "deviceId": "device-golden-0001",
+    "userId": "user-golden-0001",
+    "sessionId": "0192c40a-7000-7000-8000-0000000000ff",
+    "taskId": "task-golden-0001",
+    "channel": 1,
+    "clientTsMs": 1735690599999,
+    "base": {
+      "tsMs": 1735689600000,
+      "latQ": 312304000,
+      "lngQ": 1214737000
+    },
+    "sdk": {
+      "sdkVersion": "0.1.0",
+      "appVersion": "1.0.0",
+      "platform": "android",
+      "osVersion": "34",
+      "model": "Pixel 8"
+    }
+  },
+  "expectedPoints": [
+    {
+      "tsMs": 1735689600000,
+      "latQ": 312304000,
+      "lngQ": 1214737000,
+      "accuracyCm": 800,
+      "speedMps": 0.0,
+      "bearingDeg": 0,
+      "altitudeCm": 4000,
+      "source": 1,
+      "flags": 0
+    },
+    {
+      "tsMs": 1735689600000,
+      "latQ": 312304000,
+      "lngQ": 1214737000,
+      "accuracyCm": 800,
+      "speedMps": 0.0,
+      "bearingDeg": 0,
+      "altitudeCm": 4000,
+      "source": 1,
+      "flags": 0
+    },
+    {
+      "tsMs": 1735689600000,
+      "latQ": 312304000,
+      "lngQ": 1214737000,
+      "accuracyCm": 800,
+      "speedMps": 0.0,
+      "bearingDeg": 0,
+      "altitudeCm": 4000,
+      "source": 1,
+      "flags": 0
+    },
+    {
+      "tsMs": 1735689600000,
+      "latQ": 312304000,
+      "lngQ": 1214737000,
+      "accuracyCm": 800,
+      "speedMps": 0.0,
+      "bearingDeg": 0,
+      "altitudeCm": 4000,
+      "source": 1,
+      "flags": 0
+    },
+    {
+      "tsMs": 1735689600000,
+      "latQ": 312304000,
+      "lngQ": 1214737000,
+      "accuracyCm": 800,
+      "speedMps": 0.0,
+      "bearingDeg": 0,
+      "altitudeCm": 4000,
+      "source": 1,
+      "flags": 0
+    },
+    {
+      "tsMs": 1735689600000,
+      "latQ": 312304000,
+      "lngQ": 1214737000,
+      "accuracyCm": 800,
+      "speedMps": 0.0,
+      "bearingDeg": 0,
+      "altitudeCm": 4000,
+      "source": 1,
+      "flags": 0
+    },
+    {
+      "tsMs": 1735689600000,
+      "latQ": 312304000,
+      "lngQ": 1214737000,
+      "accuracyCm": 800,
+      "speedMps": 0.0,
+      "bearingDeg": 0,
+      "altitudeCm": 4000,
+      "source": 1,
+      "flags": 0
+    },
+    {
+      "tsMs": 1735689600000,
+      "latQ": 312304000,
+      "lngQ": 1214737000,
+      "accuracyCm": 800,
+      "speedMps": 0.0,
+      "bearingDeg": 0,
+      "altitudeCm": 4000,
+      "source": 1,
+      "flags": 0
+    },
+    {
+      "tsMs": 1735689600000,
+      "latQ": 312304000,
+      "lngQ": 1214737000,
+      "accuracyCm": 800,
+      "speedMps": 0.0,
+      "bearingDeg": 0,
+      "altitudeCm": 4000,
+      "source": 1,
+      "flags": 0
+    },
+    {
+      "tsMs": 1735689600000,
+      "latQ": 312304000,
+      "lngQ": 1214737000,
+      "accuracyCm": 800,
+      "speedMps": 0.0,
+      "bearingDeg": 0,
+      "altitudeCm": 4000,
+      "source": 1,
+      "flags": 0
+    }
+  ],
+  "expectedPointIds": [
+    "ada7c8af-9537-55be-8762-50874af230dc",
+    "4737b458-7d9d-5d27-aaab-28e3426a34ab",
+    "035f3cf1-404e-504f-8704-4512a8c30398",
+    "80e89476-422b-58f4-b3c7-575442e0e0a5",
+    "ee1072a9-7521-5c4b-b788-2e68ba1a25de",
+    "d645dc82-ae48-5d58-8592-770bbd7ab86c",
+    "51792591-7243-56a3-97ed-24e356f64daa",
+    "73c12b95-48e2-569a-9c4a-3f412a2828bb",
+    "93cd51ec-2215-53aa-950f-3edce8ba769f",
+    "7c603720-c44a-584a-9490-79f061a28dc7"
+  ],
+  "sha256ProtobufRaw": "7bd831dcf42a1d004ffb869effc88442f1b6f7e49658c21ae64c0fe6350f6c10"
+}

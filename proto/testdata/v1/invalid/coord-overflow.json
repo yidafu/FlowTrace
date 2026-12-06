@@ -1,0 +1,11 @@
+{
+  "name": "coord-overflow",
+  "description": "解码后坐标越界（lat > ±90°）",
+  "header": {
+    "batchId": "0192c40a-7000-7000-8000-000000000103",
+    "schemaVersion": "1.0",
+    "channel": 1
+  },
+  "expectedError": "INVALID_COORD",
+  "sha256ProtobufRaw": "8cd15ef92d0987867100bacb01309fbe0796607efc3fd7b14138026ccf7cecba"
+}

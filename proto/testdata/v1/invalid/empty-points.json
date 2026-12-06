@@ -1,0 +1,11 @@
+{
+  "name": "empty-points",
+  "description": "空批（points 1..500）",
+  "header": {
+    "batchId": "0192c40a-7000-7000-8000-000000000101",
+    "schemaVersion": "1.0",
+    "channel": 1
+  },
+  "expectedError": "PROTOCOL_ERROR",
+  "sha256ProtobufRaw": "bef5ddd478584d217b413d1a29e41bdd16aaba6f2e8b83131a96378a384d3ff6"
+}

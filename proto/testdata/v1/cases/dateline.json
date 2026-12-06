@@ -1,0 +1,91 @@
+{
+  "name": "dateline",
+  "description": "跨 ±180° 经度（Delta 大负数 + zigzag）",
+  "header": {
+    "batchId": "0192c40a-7000-7000-8000-000000000006",
+    "schemaVersion": "1.0",
+    "deviceId": "device-golden-0001",
+    "userId": "user-golden-0001",
+    "sessionId": "0192c40a-7000-7000-8000-0000000000ff",
+    "taskId": "task-golden-0001",
+    "channel": 1,
+    "clientTsMs": 1735690599999,
+    "base": {
+      "tsMs": 1735689600000,
+      "latQ": 650000000,
+      "lngQ": 1799990000
+    },
+    "sdk": {
+      "sdkVersion": "0.1.0",
+      "appVersion": "1.0.0",
+      "platform": "android",
+      "osVersion": "34",
+      "model": "Pixel 8"
+    }
+  },
+  "expectedPoints": [
+    {
+      "tsMs": 1735689600000,
+      "latQ": 650000000,
+      "lngQ": 1799990000,
+      "accuracyCm": 1500,
+      "speedMps": 5.0,
+      "bearingDeg": 270,
+      "altitudeCm": 500,
+      "source": 1,
+      "flags": 0
+    },
+    {
+      "tsMs": 1735689620000,
+      "latQ": 650010000,
+      "lngQ": 1799997000,
+      "accuracyCm": 1500,
+      "speedMps": 5.0,
+      "bearingDeg": 270,
+      "altitudeCm": 500,
+      "source": 1,
+      "flags": 0
+    },
+    {
+      "tsMs": 1735689640000,
+      "latQ": 650020000,
+      "lngQ": -1800000000,
+      "accuracyCm": 1500,
+      "speedMps": 5.0,
+      "bearingDeg": 270,
+      "altitudeCm": 500,
+      "source": 1,
+      "flags": 0
+    },
+    {
+      "tsMs": 1735689660000,
+      "latQ": 650030000,
+      "lngQ": -1799993000,
+      "accuracyCm": 1500,
+      "speedMps": 5.0,
+      "bearingDeg": 270,
+      "altitudeCm": 500,
+      "source": 1,
+      "flags": 0
+    },
+    {
+      "tsMs": 1735689680000,
+      "latQ": 650040000,
+      "lngQ": -1799986000,
+      "accuracyCm": 1500,
+      "speedMps": 5.0,
+      "bearingDeg": 270,
+      "altitudeCm": 500,
+      "source": 1,
+      "flags": 0
+    }
+  ],
+  "expectedPointIds": [
+    "80f80af9-4b7f-532d-987c-61da834ea835",
+    "95d8a3b1-e649-52d3-959f-f4fc756dfb51",
+    "04d07f7f-3e86-552c-a35a-e48aa0631629",
+    "a902a732-0587-536b-8566-6e64abe90b7c",
+    "68579f65-c0ae-51d6-ba19-1e935cb9ef11"
+  ],
+  "sha256ProtobufRaw": "d0c25645acf0ffdd20a391f91b9f060421b35f88fc3f43e09d5023fdca3028f6"
+}
