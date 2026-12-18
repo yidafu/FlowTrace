@@ -1,0 +1,29 @@
+# Prometheus 抓取配置（本地开发用；生产拓扑见 docs/design/01-overview.md §8、07 §4）
+#
+# 唯一目标：宿主机上 ./gradlew :flowtrace-app:bootRun 起的 backend。
+# - host.docker.internal 由 docker-compose.yml 的 extra_hosts: host-gateway 映射到宿主机；
+#   若在 podman 上解析失败，改成 podman 内置的 host.containers.internal。
+# - 端口是 server.port（默认 8080），不是 management 独立端口 —— 当前 application.yaml
+#   未设置 management.server.port，actuator 与业务接口同端口。
+# - metrics_path 必须是 /actuator/prometheus；只暴露 health 时这里会 404。
+
+global:
+  scrape_interval: 15s
+  evaluation_interval: 15s
+  external_labels:
+    env: local
+
+scrape_configs:
+  # 后端指标：ft_*（业务埋点） + http_server_requests_* / jvm_* / hikaricp_* / kafka_*（Boot 自动）
+  - job_name: flowtrace-backend
+    metrics_path: /actuator/prometheus
+    static_configs:
+      - targets: ["host.docker.internal:8080"]
+        labels:
+          application: flowtrace
+          service: flowtrace-app
+
+  # 自监控：确认 Prometheus 自身存活、抓取任务健康（up / scrape_duration_seconds）
+  - job_name: prometheus
+    static_configs:
+      - targets: ["localhost:9090"]

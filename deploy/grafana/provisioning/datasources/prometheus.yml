@@ -1,0 +1,17 @@
+# 数据源随容器启动自动装载，Grafana UI 里不需要手工添加。
+# uid 固定为 flowtrace-prometheus：看板 JSON 与告警都用它引用，改名会让看板全部 "datasource not found"。
+apiVersion: 1
+
+datasources:
+  - name: Prometheus
+    uid: flowtrace-prometheus
+    type: prometheus
+    access: proxy
+    # compose 网络内的服务名，不是 localhost（localhost 在容器里指 Grafana 自己）
+    url: http://prometheus:9090
+    isDefault: true
+    editable: false
+    jsonData:
+      # 与 prometheus.yml 的 scrape_interval 对齐，Grafana 据此选择合适的最小步长
+      timeInterval: 15s
+      httpMethod: POST

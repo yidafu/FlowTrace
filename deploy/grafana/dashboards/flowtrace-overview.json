@@ -1,0 +1,661 @@
+{
+  "uid": "flowtrace-overview",
+  "title": "FlowTrace 概览",
+  "tags": [
+    "flowtrace"
+  ],
+  "timezone": "browser",
+  "editable": true,
+  "graphTooltip": 1,
+  "schemaVersion": 39,
+  "version": 2,
+  "refresh": "10s",
+  "time": {
+    "from": "now-1h",
+    "to": "now"
+  },
+  "templating": {
+    "list": []
+  },
+  "annotations": {
+    "list": []
+  },
+  "panels": [
+    {
+      "id": 1,
+      "type": "timeseries",
+      "title": "上报 QPS（按接口）",
+      "description": "http_server_requests_seconds_count 是 Boot 自动指标，uri 是路由模板（基数可控）。窗口用 $__rate_interval：随 datasource 的 timeInterval(15s) 自动取 ≥1m，写死 [1m] 后若调大抓取间隔会算出空图。",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "flowtrace-prometheus"
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 0,
+        "y": 0
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "reqps",
+          "custom": {
+            "drawStyle": "line",
+            "lineWidth": 1,
+            "fillOpacity": 10,
+            "showPoints": "never"
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom",
+          "showLegend": true
+        }
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "sum by (uri) (rate(http_server_requests_seconds_count{uri=~\"/v1/traces.*\"}[$__rate_interval]))",
+          "legendFormat": "{{uri}}"
+        }
+      ]
+    },
+    {
+      "id": 2,
+      "type": "timeseries",
+      "title": "上报 5xx 占比",
+      "description": "07 §4 告警口径：5xx 占比 > 1% 持续 5min → P1。分子分母都套 or on() vector(0)：没有 5xx 时 status=~\"5..\" 匹配不到序列，sum() 得到空向量，整条除法会变成 No data——那样「0 错误」和「采集断了」长得一样。分母 clamp_min 防 0 除。",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "flowtrace-prometheus"
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 12,
+        "y": 0
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "percentunit",
+          "min": 0,
+          "max": 1,
+          "decimals": 3,
+          "custom": {
+            "drawStyle": "line",
+            "lineWidth": 2,
+            "fillOpacity": 10,
+            "showPoints": "never"
+          },
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": null
+              },
+              {
+                "color": "orange",
+                "value": 0.005
+              },
+              {
+                "color": "red",
+                "value": 0.01
+              }
+            ]
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom",
+          "showLegend": true
+        }
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "(sum(rate(http_server_requests_seconds_count{uri=\"/v1/traces/batch\",status=~\"5..\"}[$__rate_interval])) or on() vector(0)) / clamp_min(sum(rate(http_server_requests_seconds_count{uri=\"/v1/traces/batch\"}[$__rate_interval])) or on() vector(0), 0.000001)",
+          "legendFormat": "5xx 占比"
+        }
+      ]
+    },
+    {
+      "id": 3,
+      "type": "timeseries",
+      "title": "上报耗时 p99 / p95（受理口径 + HTTP 对照）",
+      "description": "两条口径：ft_upload_duration_seconds（主口径，07 §4 的 p99 > 100ms → P2 按**它**算）只记「200 且 Kafka 已确认」的批——422/413/429 是毫秒级快速拒绝，混进直方图会拉低分位数、掩盖真正变慢的成功批；桶由代码侧 publishPercentileHistogram + SLO 50/100/500ms/1s 钉住，不依赖 YAML 开关。http_server_requests_seconds（对照线）是含网络传输与 gzip 解压的全口径，依赖 management.metrics.distribution.percentiles-histogram.http.server.requests=true（application.yaml 已开；不开只有 count/sum/max，分位数全空）。两条线的差值 ≈ 网络 + 解压耗时。空窗期（重启后还没有成功批）不兜 0 线：p99=0 会把「没有流量」伪装成「全部秒回」。",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "flowtrace-prometheus"
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 0,
+        "y": 8
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "s",
+          "custom": {
+            "drawStyle": "line",
+            "lineWidth": 2,
+            "fillOpacity": 10,
+            "showPoints": "never"
+          },
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": null
+              },
+              {
+                "color": "orange",
+                "value": 0.05
+              },
+              {
+                "color": "red",
+                "value": 0.1
+              }
+            ]
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom",
+          "showLegend": true
+        }
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "histogram_quantile(0.99, sum by (le) (rate(ft_upload_duration_seconds_bucket[5m])))",
+          "legendFormat": "p99 受理口径"
+        },
+        {
+          "refId": "B",
+          "expr": "histogram_quantile(0.95, sum by (le) (rate(ft_upload_duration_seconds_bucket[5m])))",
+          "legendFormat": "p95 受理口径"
+        },
+        {
+          "refId": "C",
+          "expr": "histogram_quantile(0.99, sum by (le) (rate(http_server_requests_seconds_bucket{uri=\"/v1/traces/batch\",outcome=\"SUCCESS\"}[5m])))",
+          "legendFormat": "p99 HTTP 对照"
+        }
+      ]
+    },
+    {
+      "id": 4,
+      "type": "timeseries",
+      "title": "Kafka 消费 lag",
+      "description": "ft_processor_lag{partition} 是「每分区」的 log-end-offset − 已提交 offset（ConsumerLagProbe 每 15s 用 AdminClient 直查 broker）。不用客户端 records_lag：它只在消费线程 poll 时更新，卡住就不涨，恰好错过最该报警的场景。聚合写 sum(max by (partition) ...)：每个实例都会把全部分区查一遍，直接 sum 在多实例下会按实例数翻倍。",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "flowtrace-prometheus"
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 12,
+        "y": 8
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "custom": {
+            "drawStyle": "line",
+            "lineWidth": 2,
+            "fillOpacity": 10,
+            "showPoints": "never"
+          },
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": null
+              },
+              {
+                "color": "orange",
+                "value": 1000
+              },
+              {
+                "color": "red",
+                "value": 10000
+              }
+            ]
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom",
+          "showLegend": true
+        }
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "sum(max by (partition) (ft_processor_lag)) or on() vector(0)",
+          "legendFormat": "积压消息数"
+        }
+      ]
+    },
+    {
+      "id": 5,
+      "type": "timeseries",
+      "title": "限流命中（按通道）",
+      "description": "channel 取通道枚举（REALTIME/BACKFILL）。Micrometer 计数器首次自增后才出现在 /actuator/prometheus，序列完全不存在时由 or on() vector(0) 兜一条 0 线（图例空名，属正常）。注意必须是 or on()：直接写 or vector(0) 会**无条件**多出一条空标签的 0 序列，因为空标签集与 any 序列都不「匹配」。",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "flowtrace-prometheus"
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 0,
+        "y": 16
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "ops",
+          "custom": {
+            "drawStyle": "bars",
+            "lineWidth": 1,
+            "fillOpacity": 30,
+            "showPoints": "never"
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom",
+          "showLegend": true
+        }
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "sum by (channel) (rate(ft_ratelimit_hits_total[5m])) or on() vector(0)",
+          "legendFormat": "{{channel}}"
+        }
+      ]
+    },
+    {
+      "id": 6,
+      "type": "timeseries",
+      "title": "处理点数速率",
+      "description": "result=inserted 的 reason 恒为 none（占位值，避免空标签值）；dropped 按清洗规则分（accuracy / speed / …）。07 §4：单一 reason 占比 > 5% 说明清洗规则回归。聚合保住 0 基线用 or on() vector(0)——写成 or vector(0) 会永久多画一条无名 0 线（空标签集不与任何序列匹配，右支被无条件并入）。",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "flowtrace-prometheus"
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 12,
+        "y": 16
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "ops",
+          "custom": {
+            "drawStyle": "line",
+            "lineWidth": 1,
+            "fillOpacity": 10,
+            "showPoints": "never"
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "table",
+          "placement": "bottom",
+          "showLegend": true
+        }
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "sum by (result, reason) (rate(ft_processor_points_total[5m])) or on() vector(0)",
+          "legendFormat": "{{result}}/{{reason}}"
+        }
+      ]
+    },
+    {
+      "id": 7,
+      "type": "timeseries",
+      "title": "JVM 堆内存",
+      "description": "used = 各内存池之和。max 必须滤掉 -1：G1 下 Eden/Survivor 的 max 未定义（导出 -1）、只有 Old Gen = -Xmx，直接 sum 会把 -2B 算进容量；换 Parallel/Serial GC 时各池都有定义，求和又会超过 Xmx，所以 > 0 只挡住第一种情况，换 GC 时以实际 -Xmx 为准。多实例部署时本面板会把各实例的堆加在一起。",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "flowtrace-prometheus"
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 0,
+        "y": 24
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "bytes",
+          "custom": {
+            "drawStyle": "line",
+            "lineWidth": 1,
+            "fillOpacity": 10,
+            "showPoints": "never"
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom",
+          "showLegend": true
+        }
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "sum(jvm_memory_used_bytes{area=\"heap\"})",
+          "legendFormat": "heap used"
+        },
+        {
+          "refId": "B",
+          "expr": "sum(jvm_memory_max_bytes{area=\"heap\"} > 0)",
+          "legendFormat": "heap max"
+        }
+      ]
+    },
+    {
+      "id": 8,
+      "type": "timeseries",
+      "title": "Hikari 连接池",
+      "description": "max 即 maximum-pool-size(10)，跨过它就是池满。active 长期贴顶 + pending > 0 说明写库是瓶颈。用 max by (pool)：同一 pool 被多个实例重复上报时不会翻倍。原写法 {pool=\".*\"} 是无意义过滤（已去掉）。",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "flowtrace-prometheus"
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 12,
+        "y": 24
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "custom": {
+            "drawStyle": "line",
+            "lineWidth": 1,
+            "fillOpacity": 10,
+            "showPoints": "never"
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom",
+          "showLegend": true
+        }
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "max by (pool) (hikaricp_connections_active)",
+          "legendFormat": "{{pool}} active"
+        },
+        {
+          "refId": "B",
+          "expr": "max by (pool) (hikaricp_connections_idle)",
+          "legendFormat": "{{pool}} idle"
+        },
+        {
+          "refId": "C",
+          "expr": "max by (pool) (hikaricp_connections_pending)",
+          "legendFormat": "{{pool}} pending"
+        },
+        {
+          "refId": "D",
+          "expr": "max by (pool) (hikaricp_connections_max)",
+          "legendFormat": "{{pool}} max"
+        }
+      ]
+    },
+    {
+      "id": 9,
+      "type": "timeseries",
+      "title": "拒绝、重复与失败面（错误码 / 重复批 / 死信 / Kafka 投递）",
+      "description": "07 §4 的静默失败信号：ft_upload_requests_total{code} 按 ApiErrorCode 分（422 时间窗越界、429 限流、413 超限…，不含 OK）；ft_upload_dup_batches_total 是幂等 SETNX 命中——同 batchId 重复上报返回的是 200，在错误码里看不见，突增 ≈ 客户端重试风暴或去重语义回归；ft_dlq_total 死信 > 0/hour → P2；ft_kafka_send_failures_total > 0 持续 1min → P1。计数器未自增前不导出，重复批/死信/投递失败三条用 or on() vector(0) 保住 0 基线（图例是固定字符串，不会出现空名）。",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "flowtrace-prometheus"
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 0,
+        "y": 32
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "ops",
+          "custom": {
+            "drawStyle": "bars",
+            "lineWidth": 1,
+            "fillOpacity": 30,
+            "showPoints": "never"
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "table",
+          "placement": "bottom",
+          "showLegend": true
+        }
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "sum by (code) (rate(ft_upload_requests_total{code!=\"OK\"}[$__rate_interval]))",
+          "legendFormat": "{{code}}"
+        },
+        {
+          "refId": "B",
+          "expr": "sum(rate(ft_dlq_total[$__rate_interval])) or on() vector(0)",
+          "legendFormat": "死信"
+        },
+        {
+          "refId": "C",
+          "expr": "sum(rate(ft_kafka_send_failures_total[$__rate_interval])) or on() vector(0)",
+          "legendFormat": "Kafka 投递失败"
+        },
+        {
+          "refId": "D",
+          "expr": "sum(rate(ft_upload_dup_batches_total[$__rate_interval])) or on() vector(0)",
+          "legendFormat": "重复批（幂等命中）"
+        }
+      ]
+    },
+    {
+      "id": 10,
+      "type": "timeseries",
+      "title": "脏日重算积压",
+      "description": "ft_dirty_day_pending / ft_dirty_day_failed（跨实例取 max，各实例扫的是同一张表），由 DirtyDayRecalculator 每轮扫描后刷新。failed > 0 → P2（重算反复失败，等人工介入）；pending 持续增长 → P3（重算追不上乱序到达的迟到数据）。",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "flowtrace-prometheus"
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 12,
+        "y": 32
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "custom": {
+            "drawStyle": "line",
+            "lineWidth": 1,
+            "fillOpacity": 10,
+            "showPoints": "never"
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom",
+          "showLegend": true
+        }
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "max(ft_dirty_day_pending)",
+          "legendFormat": "待重算"
+        },
+        {
+          "refId": "B",
+          "expr": "max(ft_dirty_day_failed)",
+          "legendFormat": "重算失败"
+        }
+      ]
+    },
+    {
+      "id": 11,
+      "type": "timeseries",
+      "title": "处理阶段耗时（按 stage）",
+      "description": "ft_processor_stage_seconds{stage}：管道分段计时，stage 取 decode / tombstone / watermark / clean / recalc_guard / db_points / db_segment / db_dirty / db_txn / status_enqueue / total（BatchPipeline 的埋点）。均值 = rate(sum)/rate(count)，max 是 Micrometer 滑窗峰值（虚线）。该 Timer 没开 percentile histogram，只有 count/sum/max，**算不了 p99**——要分位数得在 ProcessorMetrics 给它加 publishPercentileHistogram（代码改动）。db_txn 是整个事务的墙钟，扣掉 db_points / db_segment / db_dirty 后的残差就是 Exposed 事务管理与 PG 提交（fsync）的开销；瓶颈是 IO 等待，看墙钟不看 CPU。写路径改造（如单条多行 INSERT）前后对比 db_points 的均值/峰值即可验证收益。",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "flowtrace-prometheus"
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 24,
+        "x": 0,
+        "y": 40
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "s",
+          "custom": {
+            "drawStyle": "line",
+            "lineWidth": 1,
+            "fillOpacity": 10,
+            "showPoints": "never"
+          }
+        },
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byRegexp",
+              "options": " max$"
+            },
+            "properties": [
+              {
+                "id": "custom.lineStyle",
+                "value": {
+                  "dash": [
+                    10,
+                    10
+                  ],
+                  "fill": false
+                }
+              },
+              {
+                "id": "custom.fillOpacity",
+                "value": 0
+              }
+            ]
+          }
+        ]
+      },
+      "options": {
+        "legend": {
+          "displayMode": "table",
+          "placement": "bottom",
+          "showLegend": true
+        }
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "sum by (stage) (rate(ft_processor_stage_seconds_sum[5m])) / sum by (stage) (rate(ft_processor_stage_seconds_count[5m]))",
+          "legendFormat": "{{stage}} avg"
+        },
+        {
+          "refId": "B",
+          "expr": "max by (stage) (ft_processor_stage_seconds_max)",
+          "legendFormat": "{{stage}} max"
+        }
+      ]
+    },
+    {
+      "id": 12,
+      "type": "timeseries",
+      "title": "实时位置投影（按 result）",
+      "description": "D20 ingest 旁路投影 ft_position_writes_total{result}：updated=真正刷新位置（唯一在 Redis 留痕的档），skipped=补传旧批被 ts 比较拒掉（常态，不是异常），tombstoned=已删除用户的有意丢弃，failed=Redis 异常、dropped=队列满/停机。07 §4 告警只看 failed+dropped 的 rate（>1/s 持续 5min → P2；updated 掉零而 code=OK 正常 → P1 投影停摆，/location 会停在旧位置）。计数器未自增前不导出，用 or on() vector(0) 保住 0 基线。",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "flowtrace-prometheus"
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 12,
+        "y": 40
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "ops",
+          "custom": {
+            "drawStyle": "bars",
+            "lineWidth": 1,
+            "fillOpacity": 30,
+            "showPoints": "never"
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "table",
+          "placement": "bottom",
+          "showLegend": true
+        }
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "sum by (result) (rate(ft_position_writes_total[$__rate_interval])) or on() vector(0)",
+          "legendFormat": "{{result}}"
+        }
+      ]
+    }
+  ]
+}

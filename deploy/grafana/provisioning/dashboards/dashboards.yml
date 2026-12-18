@@ -1,0 +1,16 @@
+# 看板自动装载：容器启动时扫描 /var/lib/grafana/dashboards 下的 JSON。
+# 仓库里的看板文件即事实源；UI 上的临时改动会在下次 provision 周期（30s）被覆盖，
+# 要长期保留就改 deploy/grafana/dashboards/*.json 再提交。
+apiVersion: 1
+
+providers:
+  - name: flowtrace
+    orgId: 1
+    folder: FlowTrace
+    type: file
+    disableDeletion: false
+    updateIntervalSeconds: 30
+    allowUiUpdates: true
+    options:
+      path: /var/lib/grafana/dashboards
+      foldersFromFilesStructure: false

@@ -11,7 +11,13 @@
 #   宿主机进程（本地跑 upload/processor/query 等服务）：
 #     Kafka bootstrap-servers = localhost:9092
 #     Redis                  = localhost:6379
-#   compose 网络内的容器：kafka:29092 / redis:6379
+#     Prometheus UI          = http://localhost:9090
+#     Grafana UI             = http://localhost:3000（匿名 Viewer；admin/admin 可编辑）
+#   compose 网络内的容器：kafka:29092 / redis:6379 / prometheus:9090
+#
+# 监控链路：Prometheus 抓宿主机的 backend（bootRun）→ http://host.docker.internal:8080/actuator/prometheus。
+# 后端必须已暴露 prometheus 端点（application.yaml 的 management.endpoints.web.exposure.include），
+# 否则 Prometheus 的 target 会一直是 down —— 这不是 compose 的问题。
 #
 # 镜像源：默认走国内镜像（DaoCloud）；回官方源或换其他源：
 #   REGISTRY_MIRROR=docker.io podman compose up -d
@@ -73,6 +79,60 @@ services:
       timeout: 3s
       retries: 12
 
+  # 指标采集：抓宿主机 backend 的 /actuator/prometheus，本地保留 7 天
+  prometheus:
+    image: ${REGISTRY_MIRROR:-docker.m.daocloud.io}/prom/prometheus:v3.1.0
+    container_name: flowtrace-prometheus
+    restart: unless-stopped
+    # backend 跑在宿主机（./gradlew :flowtrace-app:bootRun），容器内要回连宿主机必须显式映射网关地址。
+    # podman 5.x 支持 host-gateway；若宿主是 Docker Desktop，这条同样适用。
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    command:
+      - --config.file=/etc/prometheus/prometheus.yml
+      - --storage.tsdb.path=/prometheus
+      - --storage.tsdb.retention.time=7d
+      # 改完 prometheus.yml 不用重启：curl -X POST http://localhost:9090/-/reload
+      - --web.enable-lifecycle
+    ports:
+      - "9090:9090"
+    volumes:
+      - ./prometheus/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+      - prometheus-data:/prometheus
+    healthcheck:
+      test: ["CMD-SHELL", "wget --spider -q http://localhost:9090/-/healthy || exit 1"]
+      interval: 10s
+      timeout: 5s
+      retries: 6
+
+  # 可视化：数据源与看板全部由 provisioning 目录随容器启动自动装载，无需手工配置
+  grafana:
+    image: ${REGISTRY_MIRROR:-docker.m.daocloud.io}/grafana/grafana:11.5.0
+    container_name: flowtrace-grafana
+    restart: unless-stopped
+    # 不用 condition: service_healthy：podman-compose 对 compose spec 的 condition 支持不稳，
+    # Grafana 侧的 datasource 会在 Prometheus 就绪后自动重试，无需强依赖
+    depends_on:
+      - prometheus
+    environment:
+      GF_SECURITY_ADMIN_USER: admin
+      GF_SECURITY_ADMIN_PASSWORD: admin
+      GF_USERS_ALLOW_SIGN_UP: "false"
+      # 本地开发免登录（Viewer 只读）；要改看板用 admin/admin 登录
+      GF_AUTH_ANONYMOUS_ENABLED: "true"
+      GF_AUTH_ANONYMOUS_ORG_ROLE: Viewer
+      GF_DASHBOARDS_DEFAULT_HOME_DASHBOARD_PATH: /var/lib/grafana/dashboards/flowtrace-overview.json
+      GF_ANALYTICS_REPORTING_ENABLED: "false"
+      GF_ANALYTICS_CHECK_FOR_UPDATES: "false"
+    ports:
+      - "3000:3000"
+    volumes:
+      - ./grafana/provisioning:/etc/grafana/provisioning:ro
+      - ./grafana/dashboards:/var/lib/grafana/dashboards:ro
+      - grafana-data:/var/lib/grafana
+
 volumes:
   kafka-data:
   redis-data:
+  prometheus-data:
+  grafana-data:
