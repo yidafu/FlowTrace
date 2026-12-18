@@ -1,8 +1,8 @@
 # 02 协议与编码设计
 
-> 上游：[01-总体设计](01-overview.md)（决策 D1~D5、D11）｜ 落地位置：`proto/trace.proto`、`proto/trace_message.proto`、`proto/testdata/`
+> 上游：[01-总体设计](01-overview.md)（决策 D1~D5、D22、D24）｜ 落地位置：`proto/trace.proto`、`proto/trace_message.proto`、`proto/testdata/`
 
-本文档定义端到端的字节级约定：**SDK（TS）编码 → HTTP 传输 → flowtrace-upload（Kotlin）解码 → Kafka 内部消息**。本文的 proto 定义即实现规格，落地时原样生成文件（可加注释、不得改字段号与语义）。
+本文档定义端到端的字节级约定：**SDK（KMP）编码 → HTTP 传输 → flowtrace-ingest（Kotlin）解码 → Kafka 内部消息**。本文的 proto 定义即实现规格，落地时原样生成文件（可加注释、不得改字段号与语义）。
 
 ## 1. 版本与兼容策略
 
@@ -21,13 +21,19 @@
 | 量化规则 | 半数舍入到偶数避免系统偏置：`(int) Math.round(IEEE754 度值 * 1e7)` | TS 用 `Math.round`，双端一致（见 §8 向量） |
 | 反量化 | `lat_q / 1e7`（仅展示层做；服务端内部一律保持整数） | — |
 
-坐标字段在 proto 中一律用 **sint64**（zigzag）：绝对值虽在 int32 范围内，但负数在 int32 下编码占 10 字节，zigzag 下 5 字节，且给 Delta 留出溢出余量（解码后做范围校验兜底）。
+坐标字段在 proto 中一律用 **sint64**（zigzag）：绝对值虽在 int32 范围内，但负数在 int32 下编码占 10 字节，zigzag 下 5 字节，且给 Delta 留出溢出余量（解码后做范围校验兜底）。增量字段 `d_ts` / `d_lat` / `d_lng` 同理 —— 轨迹增量约 92% 的点至少有一个分量为负。
+
+**坐标系（决策 D24，2026-11-28 增补）**：协议坐标一律 **WGS-84**（`altitude_cm` 同）。端侧定位引擎输出可能为 GCJ-02（高德）或 BD-09（百度），SDK 在**写入本地队列前**归一化为 WGS-84（纯 Kotlin 转换器，大陆范围外直通，误差 1~2m）；协议、存储与服务端不感知坐标系转换，全链路单坐标系。
+
+> **2026-11-20 纠偏记录**：`proto/trace.proto` 一度把 `lat_q` / `lng_q` / `d_lat` / `d_lng` 写成 `int32`，与本节及 SDK 生成代码（`sint64` → `bigint`）不一致。因当时无存量客户端，按本节一次性改回 `sint64`（违反 §1「不得修改既有字段类型」，属未上线前的例外，此后按红线执行）。
+> 代价实测：同批 500 点驾车数据，`int32` 未压缩 19.2KB / gzip 8.0KB，`sint64` 13.2KB / gzip 7.6KB（未压缩 −30%，gzip 后 −4%）。
+> 防复发：`DeltaEncodingSizeTest` 钉死单点 10 字节与固定 wire fixture，字段类型退回 32 位或编号挪位都会直接红。
 
 ## 3. 上报协议 `proto/trace.proto`
 
 ```protobuf
 syntax = "proto3";
-package flowtrace.v1;
+package dev.yidafu.flowtrace.v1;
 
 // 上报通道
 enum Channel {
@@ -70,8 +76,8 @@ message SdkInfo {
 message TraceBatchHeader {
   string batch_id = 1;       // 【必填】UUIDv7，全局唯一，幂等键（§7）
   string schema_version = 2; // 【必填】"1.0"
-  string device_id = 3;      // 【必填】必须与 token did 声明一致
-  string user_id = 4;        // 【必填】必须与 token sub 一致，否则拒收
+  string device_id = 3;      // 【必填】必须与网关注入的 X-Device-Id 一致（见 04 §1）
+  string user_id = 4;        // 【必填】字符串 ID，必须与网关注入的 X-User-Id 完全一致，否则拒收（全链路 string，见 06 §2.3）
   string session_id = 5;     // 【可选】采集会话 ID（SDK start() 生成 UUIDv7）
   string task_id = 6;        // 【可选】业务任务关联：透传存储，不做语义校验
   GeoBase base = 7;          // 【必填】Delta 基准 = 本批首点绝对值
@@ -108,10 +114,10 @@ message TraceBatchRequest {
 - 因此 `points[0]` 的 `d_ts/d_lat/d_lng` 恒为 0，proto3 零值省略——首点几乎不占字节。
 - 批自包含：解码只依赖本批字节，无跨批状态 → 服务端无状态、重试安全。
 
-### 4.2 编码（SDK，TS）
+### 4.2 编码（SDK，KMP commonMain）
 
 ```text
-encode(points):            // 前置：points 已按 ts 升序排序（不变式，见 05 §5.3）
+encode(points):            // 前置：points 已按 ts 升序排序（不变式，见 05 §4.3）
   assert points.length in 1..500
   header.base = points[0] 的 (ts, lat_q, lng_q)
   prev = points[0]
@@ -121,7 +127,7 @@ encode(points):            // 前置：points 已按 ts 升序排序（不变式
   序列化 TraceBatchRequest → gzip(level 6)
 ```
 
-### 4.3 解码（服务端，Kotlin，`libs/trace-protocol`）
+### 4.3 解码（服务端，Kotlin，`shared/protocol`）
 
 ```text
 decode(msg):
@@ -149,21 +155,30 @@ HTTP（详见 [04-API](04-api.md) §2）：
 | 项 | 约定 |
 |---|---|
 | 端点 | `POST /v1/traces/batch` |
-| 头 | `Authorization: Bearer <JWT>`；`Content-Type: application/x-protobuf`；`Content-Encoding: gzip`（必须） |
-| 压缩 | gzip（zlib），SDK 固定 level 6；服务端解压后大小上限 **2MB**（防压缩炸弹，超限 413） |
+| 头 | 客户端 → 网关：`Authorization: Bearer <JWT>`；网关 → 后端：`X-User-Id` / `X-Device-Id`（= JWT `sub` / `did`，见 04 §1）。`Content-Type: application/x-protobuf` 或 `application/json` |
+| 压缩 | `Content-Encoding: gzip` 可选：有头才解压（zlib，SDK 固定 level 6，解压后上限 **2MB**，超限 413）；无头按明文处理 |
 | 压缩前上限 | SDK 侧 1MB（编码器断言，超限拆批） |
 | 点数上限 | REALTIME ≤ 50（服务端宽限 ≤100）；BACKFILL ≤ 500 |
 | HTTP body 上限 | 网关 256KB（压缩后） |
 | 响应 | `application/json`（上报响应不走 protobuf，见 04 §2.3） |
 
-尺寸预算（估算，用于容量与断言基线）：
+尺寸预算（**实测**，2026-11-20；`scripts/gen-and-upload.py` 同一模拟器，seed=42，gzip level 6，`sint64` 编码。用于容量与断言基线）：
 
-| 场景 | 点数 | 未压缩 | gzip 后 |
-|---|---|---|---|
-| 步行实时批 | 20 | ≈ 0.4KB | ≈ 0.3KB |
-| 实时上限 | 50 | ≈ 0.9KB | ≈ 0.6KB |
-| 驾车实时批（含 speed/bearing） | 50 | ≈ 1.5KB | ≈ 0.9KB |
-| 补传上限 | 500 | ≈ 9KB | ≈ 5KB |
+| 场景 | 点数 | 未压缩 | gzip 后 | 每点（gzip） |
+|---|---|---|---|---|
+| 静止 30s 间隔 | 20 | 734B | 551B | 27.6B |
+| 步行实时批 20s | 20 | 741B | 563B | 28.1B |
+| 实时上限（步行 20s） | 50 | 1.6KB | 1.0KB | 20.8B |
+| 驾车实时批（含 speed/bearing） | 50 | 1.5KB | 1.0KB | 21.5B |
+| 步行 200 点 | 200 | 5.6KB | 3.1KB | 16.1B |
+| 补传上限（驾车 8s） | 500 | 13.2KB | 7.6KB | 15.6B |
+
+对照与口径：
+
+- **JSON 基线**（绝对坐标、语义字段名）：500 点 65.2KB / gzip 后 11.8KB → 本方案未压缩 4.8x、gzip 后 **8.4x**。
+- **批头固定开销 196B**（含两个 UUID，随机串不可压）：20 点批占未压缩载荷 26%，500 点批仅 1.4% —— 实时小批的尺寸由批头主导，压缩比也因此偏低（5.0x vs 8.4x）。
+- **Delta 的收益主要来自 gzip**：未压缩时 Delta 与绝对坐标同量级（甚至略大），gzip 后比「绝对坐标 + gzip」再省 **27~29%**（200 点 4.6KB → 3.1KB）。绝对值序列的重复熵已被 gzip 吃掉大半，Delta 喂的是「同量级小整数 + 高位大段 0」，LZ77 更容易找重复。
+- 编码耗时（Python 侧参考值，200 点批）：Delta 序列化 0.12ms、叠加 gzip 0.18ms，可忽略。
 
 ## 6. Kafka 内部消息 `proto/trace_message.proto`（决策 D4）
 
@@ -171,7 +186,7 @@ HTTP（详见 [04-API](04-api.md) §2）：
 
 ```protobuf
 syntax = "proto3";
-package flowtrace.internal.v1;
+package dev.yidafu.flowtrace.internal.v1;
 
 // topic trace.batch.v1 消息 value；Kafka 头：
 //   bId=batchId（十进制字符串，便于运维检索）
@@ -211,7 +226,7 @@ message AbsolutePoint {
 | `sessionId` | SDK | `start()` 时 UUIDv7 | 采集会话 |
 | `segmentId` | processor | `UUIDv5(FLOWTRACE_SEGMENT_NS, "{userId}:{sessionId}:{start_ts_ms}")`（决策 D8） | 段 |
 
-- `FLOWTRACE_POINT_NS` / `FLOWTRACE_SEGMENT_NS`：实现时定义为固定 UUID 常量，写入 `proto/trace.proto` 文件头注释与 `platform/common`（双端同值，纳入 golden vector 断言）。建议初始值：`FLOWTRACE_POINT_NS = 7d1a6b34-8f2c-4e5a-9b0d-1c2e3f4a5b6c`、`FLOWTRACE_SEGMENT_NS = 3e9f2a7c-6d4b-4c8e-8a1f-2b3c4d5e6f7a`（实现时可改，改后必须重跑向量）。
+- `FLOWTRACE_POINT_NS` / `FLOWTRACE_SEGMENT_NS`：实现时定义为固定 UUID 常量，写入 `proto/trace.proto` 文件头注释与 `shared/model` 的 `Ids`（双端同值，纳入 golden vector 断言）。建议初始值：`FLOWTRACE_POINT_NS = 7d1a6b34-8f2c-4e5a-9b0d-1c2e3f4a5b6c`、`FLOWTRACE_SEGMENT_NS = 3e9f2a7c-6d4b-4c8e-8a1f-2b3c4d5e6f7a`（实现时可改，改后必须重跑向量）。
 
 幂等不变式（违反任何一条即实现缺陷）：
 
@@ -222,7 +237,7 @@ message AbsolutePoint {
 
 ## 8. 一致性测试向量（golden vectors）
 
-目的：TS 编码器与 Kotlin 解码器对同一组输入产出/接受**完全相同的字节与语义**（风险 R2）。CI 中双端必须全绿。
+目的：SDK（KMP）编码器与后端 Kotlin 解码器对同一组输入产出/接受**完全相同的字节与语义**（风险 R2；python 工具 `gen-and-upload.py` 以同一向量做三方对拍）。CI 中全端必须全绿。
 
 目录与格式：
 
@@ -245,19 +260,19 @@ proto/testdata/v1/
 ```
 
 - `.json` 结构：`{ "name", "description", "header": {...}, "expectedPoints": [{idx, tsMs, latQ, lngQ, ...}], "expectedPointIds": ["uuid", ...], "sha256ProtobufRaw" }`。
-- 生成方式：由 `trace-protocol` 的测试工具从受控输入生成一次并入库；修改协议 = 新增向量 + 旧向量保留。
-- 双端接入：SDK jest 直接读 `proto/testdata`；后端 Gradle test sourceSets 挂载 `proto/testdata` 为资源目录（06 §2.2）。
+- 生成方式：由 `shared/protocol` 的测试工具从受控输入生成一次并入库；修改协议 = 新增向量 + 旧向量保留。
+- 多端接入：SDK commonTest（KMP）直接读 `proto/testdata`（一致性锚为 `sha256ProtobufRaw` pre-gzip 字节，**不比对 gzip 字节**——各 GZIP 实现的 OS 字节/压缩级别差异属传输层兼容而非一致性，见 05 §6.3）；后端 Gradle test sourceSets 挂载 `proto/testdata` 为资源目录（06 §2.2）。
 
-## 9. 错误语义（上报相关，完整错误体见 04 §1.4）
+## 9. 错误语义（上报相关，完整错误信封见 04 §1.4）
 
 | HTTP | code | 触发 | SDK 侧动作（见 05 §6） |
 |---|---|---|---|
 | 200 | —（`deduplicated=true`） | `batchId` 重复 | 视为成功，删除本地批 |
-| 400 | `INVALID_GZIP` / `INVALID_PROTOBUF` | 解压/反序列化失败 | 记指标；丢弃该批（本地毒丸隔离） |
+| 400 | `INVALID_GZIP` / `INVALID_PROTOBUF` | 带 `gzip` 头但解压失败 / 反序列化失败 | 记指标；丢弃该批（本地毒丸隔离） |
 | 401 | `UNAUTHORIZED` | token 无效/过期 | 触发 `tokenProvider` 刷新后重试一次 |
 | 403 | `DEVICE_DISABLED` / `FORBIDDEN` | 设备被禁用/claim 不匹配 | 停止上报通道，通知宿主 App |
 | 404/405 | — | — | 视为环境错误，走退避重试 |
 | 413 | `PAYLOAD_TOO_LARGE` | 解压 >2MB / 点数超限 / body >256KB | 拆批或丢弃并计数 |
 | 422 | `TS_OUT_OF_WINDOW` / `INVALID_COORD` / `TS_NOT_SORTED` / `PROTOCOL_ERROR` / `INVALID_SCHEMA_VERSION` | 字段校验失败 | 点级错误：丢弃错误点保留其余（若响应给出明细）；批级错误：丢弃整批 + 指标 |
-| 429 | `RATE_LIMITED` | 触发限流（06 §3.5） | 按 `Retry-After` 暂停实时通道，`nextUploadIntervalSec` 生效 |
+| 429 | `RATE_LIMITED` | 触发限流（06 §3.5） | 按 `Retry-After` 暂停实时通道，`data.nextUploadIntervalSec` 生效 |
 | 5xx | `INTERNAL` | 服务端异常 | 指数退避重试（通道互不阻塞） |

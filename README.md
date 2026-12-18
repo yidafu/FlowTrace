@@ -66,7 +66,7 @@ flowtrace-processor        flowtrace-realtime
 | 巡检任务期间 | 进入任务/巡检点半径前后提高采样频率 |
 
 **双通道上报（保证实时性）**：
-- 实时通道：距上次成功上报 ≥30s 有新点 / 攒够 ~20 点 / 运动状态切换 / 进入巡检点半径，任一触发小批上报（≤50 点），任意可用网络即发；节奏受服务端 `nextUploadIntervalSec` 动态调节。
+- 实时通道：距上次成功上报 ≥30s 有新点 / 攒够 ~20 点 / 运动状态切换 / 进入巡检点半径，任一触发小批上报（≤50 点），任意可用网络即发；节奏受服务端信封 `data.nextUploadIntervalSec` 动态调节。
 - 补传通道：历史积压在 WiFi/充电时大批上传（≤500 点或 ≤256KB）。
 - 失败重试：指数退避 + 随机抖动（5s / 30s / 2min / 10min / 30min）。
 - 本地队列上限 7 天 / 10 万点，FIFO 淘汰；撤回定位授权后停止采集并清理未上报数据。
@@ -90,7 +90,7 @@ GET    /v1/trace-segments            # 查询轨迹段
 DELETE /v1/users/{userId}/traces     # 删除用户轨迹（覆盖全部落盘存储）
 ```
 
-上报响应携带 `nextUploadIntervalSec`，端侧据此动态调整实时通道节奏。
+上报响应信封的 `data.nextUploadIntervalSec`，端侧据此动态调整实时通道节奏。
 
 ## 目标指标
 

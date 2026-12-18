@@ -13,7 +13,7 @@
 | kafka | 容器：KRaft 单节点（`localhost:9092`） | 开发拓扑 |
 | redis | 容器：redis:7（`localhost:6379`） | AOF everysec |
 | postgres | **本地安装**（16） | 不入 compose |
-| flowtrace-app | 本地构建（`./gradlew :services:flowtrace-app:bootRun`） | 唯一启动模块：五服务单进程（决策 D15） |
+| flowtrace-app | 本地构建（`./gradlew :flowtrace-app:bootRun`） | 唯一启动模块：单体应用，五个业务包同进程（决策 D15） |
 
 `examples/` 下 RN 示例 App 指向 `http://10.0.2.2`（Android 模拟器宿主映射）或局域网 IP。
 
@@ -21,12 +21,10 @@
 
 | 组件 | 形态 | 扩缩容 |
 |---|---|---|
-| flowtrace-app（多模块单体；容量需要时拆出 processor/realtime） | Deployment ×2+ | HPA（CPU 60%；upload 流量另以 QPS 指标） |
-| processor（拆出后） | Deployment ×4 起 | HPA 自定义指标 `ft_processor_lag`（目标 < 2min），上限 = topic 分区数 |
-| realtime（拆出后） | Deployment ×2 | 固定 + lag 告警 |
+| flowtrace-app（单体应用，`backend/flowtrace-app` 产出 `flowtrace-app-<version>.jar`） | Deployment ×2+ | HPA（CPU 60%；upload 流量另以 QPS 指标） |
 | PostgreSQL / Redis / Kafka | **托管服务优先**（RDS/云 Kafka 等价物）；自管则 StatefulSet + 副本 | — |
 
-网络：服务间零 HTTP（06 §1），k8s NetworkPolicy 仅放行必要方向；PG/Redis/Kafka 不对公网。
+网络：进程内为直接方法调用，跨进程只走 Kafka/Redis/PostgreSQL；PG/Redis/Kafka 不对公网。
 
 ## 2. 组件版本基线
 
@@ -37,7 +35,7 @@ PostgreSQL 16｜Redis 7（Lettuce）｜Kafka 3.x（KRaft）｜JDK 21（虚拟线
 配置分两层，**以 `application.yaml` 为主口径**（默认值跟代码走，可按 profile 区分 dev/prod）：
 
 - **基础设施**对齐 Spring Boot 标准键（不自行发明 `DB_URL` 类短名）；
-- **业务参数**统一命名空间 `flowtrace.<service>.*`，各服务库模块以 `@ConfigurationProperties(prefix = "flowtrace.<service>")` 绑定，`flowtrace-app` 一份 `application.yaml` 汇总（下表即其骨架契约）。原 `CONSUMER_GROUP` 平铺名在五服务单进程下会撞名，按服务分键解决。
+- **业务参数**统一命名空间 `flowtrace.<service>.*`，各业务包以 `@ConfigurationProperties(prefix = "flowtrace.<service>")` 绑定，`backend/flowtrace-app` 一份 `application.yaml` 汇总（下表即其骨架契约）。原 `CONSUMER_GROUP` 平铺名在单进程五包下会撞名，按包分键解决。
 
 **覆盖规则**（Spring Boot relaxed binding，12-factor 能力不变）：
 
@@ -75,6 +73,10 @@ flowtrace:
   auth:
     jwks-issuer:                   # 原 JWKS_ISSUER，部署期必填
     jwks-cache-ttl-sec: 300        # 原 JWKS_CACHE_TTL_SEC
+  log:                             # 请求日志（shared/web，§5）
+    request-enabled: true          # 每个请求一行访问日志
+    payload-on-error: true         # 4xx/5xx 额外打印入参/出参（坐标已脱敏）
+    max-payload-chars: 2048        # 单个载荷最大字符数，超出截断
 ```
 
 **flowtrace-upload**（`flowtrace.upload.*`）：
@@ -86,6 +88,8 @@ flowtrace:
     limit-batch-per-min-rt: 12        # 实时通道 批次/分钟
     limit-batch-per-min-bf: 6         # 补传通道 批次/分钟
     limit-points-per-min: 6000
+    max-points-rt: 100                # 实时通道单批点数上限（06 §2.3）
+    max-points-bf: 500                # 补传通道单批点数上限（06 §2.3）
     degrade-threshold-pct: 90
     degrade-windows: 10
     degraded-factor: 2
@@ -121,18 +125,25 @@ flowtrace:
     stay-merge-gap-ms: 120000
     dp-storage-epsilon-m: 5
     points-write-batch: 1000
+    open-seg-max-points: 5000         # 单段点数上限，达到即强制分段（08 §8.5）
+    device-state-cache-size: 2000     # 每 consumer 的设备状态 LRU 容量
+    future-ms: 600000                 # 清洗规则「未来时间」容忍
+    batch-timeout-ms: 60000           # 单批墙钟上限，超过按毒丸投 DLQ（06 §3.7）
+    retry-backoff-ms: 2000            # 可重试异常退避起值（无限重试、封顶 60s）
+    dlq-topic: trace.batch.dlq.v1     # 死信 topic（06 §7）
     dlq-max-retries: 3
-    recalc-lock-ttl-sec: 300
-    dirty-scan-interval-sec: 60
+    recalc-lock-ttl-sec: 300          # 重算锁 SETNX 的 TTL
+    dirty-scan-interval-sec: 60       # dirty_day 扫描间隔
+    segment-finalize-interval-sec: 300  # OPEN 段兜底收尾扫描间隔（06 §3.4）
+    segment-finalize-batch: 500       # 单次封口上限（框住单事务锁行数）
 ```
 
-**flowtrace-realtime**（`flowtrace.realtime.*`）：
+**flowtrace-realtime**（`flowtrace.realtime.*`）：实时位置写入已由 ingest 接管（D20），本包只剩读侧 API 与在线索引清理。
 
 ```yaml
 flowtrace:
   realtime:
-    consumer-group: realtime-group
-    pos-ttl-days: 30
+    online-cleanup-interval-sec: 60
 ```
 
 **flowtrace-query**（`flowtrace.query.*`）：
@@ -147,6 +158,9 @@ flowtrace:
     limit-points-default: 2000
     limit-points-max: 5000
     location-stale-ms: 300000
+    online-window-ms: 600000       # 在线清单判定窗口，须 > 端侧静止降频间隔 5min（04 §3）
+    online-limit-default: 100      # /v1/users/online 每页条数
+    online-limit-max: 1000
 ```
 
 **flowtrace-admin**（`flowtrace.admin.*`）：
@@ -168,12 +182,12 @@ flowtrace:
 | 指标 | 类型/标签 | 告警（默认） |
 |---|---|---|
 | `ft_upload_requests_total{code}` | Counter | 5xx 占比 > 1% 持续 5min → P1 |
-| `ft_upload_duration_seconds` | Timer（p99） | p99 > 100ms 持续 5min → P2 |
+| `ft_upload_duration_seconds`（**只统计 Kafka 已确认的成功批**——422/413/429 是毫秒级快速拒绝，混进同一直方图会把 p99 拉低；桶由代码侧 `publishPercentileHistogram` + SLO 50/100/500ms/1s 固定，不依赖 YAML 开关） | Timer（p99，`histogram_quantile(0.99, sum by (le) (rate(..._bucket[5m])))`） | p99 > 100ms 持续 5min → P2 |
 | `ft_upload_dup_batches_total` / `ft_ratelimit_hits_total{channel}` | Counter | 限流命中突增（环比 ×10）→ P2（疑似异常设备/版本回归） |
 | `ft_kafka_send_failures_total` | Counter | > 0 持续 1min → P1 |
-| `ft_processor_lag`（consumer group lag） | Gauge | > 5min 滞后 → P1；> 2min → P2 |
+| `ft_processor_lag{partition}`（**每个分区一条**：`log-end-offset − 已提交 offset`，由 `ConsumerLagProbe` 每 15s 用 AdminClient 直查 broker；**不用客户端自带的 `records_lag`**——它只在消费线程 poll 时更新，消费卡住就不涨，恰好错过最该报警的场景） | Gauge | > 5min 滞后 → P1；> 2min → P2 |
 | `ft_processor_points_total{result=inserted\|dropped, reason}` | Counter | 单一 reason 占比 > 5% → P2（清洗规则回归） |
-| `ft_realtime_e2e_seconds`（received→Redis） | Timer | p95 > 30s → P2 |
+| `ft_position_writes_total{result=updated\|skipped\|failed\|dropped}`（ingest 侧实时位置投影，D20 后是位置写入的唯一来源） | Counter | `failed` + `dropped` 的 `rate()` > 1/s 持续 5min → P2（Redis 不可用或队列持续满）；`updated` 掉零而 `ft_upload_requests_total{code="OK"}` 正常 → P1（投影停摆，`/location` 会停在旧位置） |
 | `ft_query_duration_seconds{endpoint}` | Timer | p95 > 500ms 持续 10min → P2 |
 | `ft_dirty_day_pending` / `ft_dirty_day_failed` | Gauge | failed > 0 → P2；pending 持续增长 → P3 |
 | `ft_dlq_total` | Counter | > 0/hour → P2 |
@@ -186,6 +200,24 @@ flowtrace:
 - 结构化 JSON：`ts, level, service, logger, msg, traceId, spanId`；业务字段只带 `deviceId/batchId/userId` 等 ID——**日志禁止输出坐标明文**（PIE 数据，隐私约定）。
 - 追踪：OpenTelemetry（OTLP 导出），W3C traceparent；采样：入口 10% + 错误全采；`X-FlowTrace-Trace-Id` 回显客户端（04 §1）。
 - 慢查询：PG `log_min_duration_statement=500ms` 落库审计；processor 批处理 > 5s 打 WARN。
+
+### 5.1 请求日志（HTTP 入口，`shared/web`）
+
+三个组件固定在 `dev.yidafu.flowtrace.shared.web`，对所有服务生效：
+
+| 组件 | 顺序 | 职责 |
+|---|---|---|
+| `TraceIdFilter` | `HIGHEST_PRECEDENCE+10` | 确定 traceId（入站 `X-FlowTrace-Trace-Id` > `traceparent` > 本地生成），写 MDC + 回显响应头 |
+| `HttpRequestLoggingFilter` | `HIGHEST_PRECEDENCE+20`（在 gzip 解压之后） | 每请求一行访问日志；4xx/5xx 追加「入参 + 出参」 |
+| `GlobalExceptionHandler` | `@RestControllerAdvice` | 未捕获异常 → 统一响应信封（失败 `code` + `message` + `traceId`，04 §1.4），4xx 打 WARN、5xx 打 ERROR 带堆栈 |
+
+记录口径：
+
+- **正常请求**（INFO，一行）：`traceId / method / uri / query / status / costMs / deviceId / userId`，不落载荷。
+- **失败请求**（4xx WARN、5xx ERROR）：在上面字段基础上加 `入参=` 与 `出参=`。入参是请求体（`flowtrace.log.max-payload-chars` 截断），出参是响应体；异常语义（错误码/根因/堆栈）由 `GlobalExceptionHandler` 单独一行记录，按 traceId 关联。
+- **脱敏**：载荷落日志前必经 `PayloadMasking`——`latQ/lngQ/lat/lng/latitude/longitude` 与 `coordinates` 数组替换为 `"***"`；批量请求（Protobuf）走 `RequestPayloadRenderer` 扩展点输出「批次/设备/点数/时间跨度/字节数」摘要，天然不含点位。
+- **开关**：`flowtrace.log.request-enabled`（默认 true）、`flowtrace.log.payload-on-error`（默认 true，生产排障期可临时关闭）、`flowtrace.log.max-payload-chars`（默认 2048）。
+- **不做 body 缓存的场景**：客户端 `Accept` 为 `octet-stream` / `event-stream` / zip / pdf 等下载与流式响应，只记状态与耗时——`ContentCachingResponseWrapper` 会把整份响应留在内存，大载荷接口不能走缓存路径。
 
 ## 6. 运维手册要点
 
