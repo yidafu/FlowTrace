@@ -13,3 +13,12 @@ build/
 # Node
 node_modules/
 sdk/react-native-flowtrace/.yarn/releases/yarn-4.18.1.cjs
+
+# 本地联调脚本的 protobuf 生成产物（由 scripts/gen-and-upload.py 自动生成）
+scripts/.gen/
+backend/scripts/.gen/
+.workbuddy/
+track_point_obf.jsonl
+scripts/__pycache__/
+scripts/obfuscate-track.py
+.zcode
