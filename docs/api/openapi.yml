@@ -1,0 +1,2093 @@
+openapi: 3.0.3
+
+info:
+  title: FlowTrace API
+  version: 1.0.0
+  description: |
+    轨迹采集与回溯平台对外接口。
+
+    **协议事实源**：`docs/design/04-api.md`（接口契约）、`proto/trace.proto`（上报协议）、
+    `docs/design/02-protocol.md`（编码约定）。本文件为两者在 HTTP 层的 OpenAPI 表达，
+    用于 Apifox 导入与联调，字段语义以设计文档为准。
+
+    **通用约定**
+
+    - Base path 为 `/v1`；破坏性变更升 `/v2`。
+    - 鉴权在**网关**完成：网关注入 `X-User-Id`（= JWT `sub`）与 `X-Device-Id`（= JWT `did`），
+      后端服务不解析 JWT。本地直连后端调试时需手工补齐这两个头。
+    - 时间参数：查询参数用 ISO-8601 UTC（`2026-11-17T00:00:00Z`），`end` **独占**；
+      响应内时间戳一律 epoch 毫秒。
+    - 分页：游标式，响应返回 `nextCursor`（base64url 不透明串），请求回传 `cursor`。
+    - 上报只使用 Protobuf + Delta + GZIP；`application/json` 仅为 proto JSON 映射的调试通道。
+    - 所有响应（含 2xx）统一信封 `{code, message, data, traceId, retryAfterSec?, details?}`：
+      成功 `code=OK`、业务 DTO 在 `data`，失败 `code` 为错误码、`data=null`，见 `ApiEnvelope` / `ErrorEnvelope`。
+    - 下文各响应的 schema / example 描述的是 `data` 字段内容（除显式给出完整信封的错误响应示例）。
+    - 每个响应都带 `X-FlowTrace-Trace-Id`（W3C traceparent 派生），与信封 `traceId` 同值。
+
+servers:
+  - url: http://localhost:8080
+    description: 本地开发（flowtrace-app 唯一启动模块）
+  - url: https://api.example.com
+    description: 预发 / 生产（经网关，网关负责 JWT 校验与身份头注入）
+
+security:
+  - bearerAuth: []
+
+tags:
+  - name: 上报
+    description: flowtrace-upload —— 轨迹批次接入，scope=`trace:write`
+    x-apifox-folder: FlowTrace/上报
+  - name: 查询
+    description: flowtrace-query —— 轨迹点、轨迹段、回放、里程，scope=`trace:read`
+    x-apifox-folder: FlowTrace/查询
+  - name: 实时位置
+    description: flowtrace-realtime —— Redis 最新位置；单人查询 scope=`trace:read`，在线用户清单 scope=`trace:admin`
+    x-apifox-folder: FlowTrace/实时位置
+  - name: 删除与作业
+    description: 隐私撤回与异步作业状态，删除需 scope=`trace:admin`
+    x-apifox-folder: FlowTrace/删除与作业
+  - name: 管理-设备
+    description: flowtrace-admin —— 设备注册与状态，scope=`trace:admin`
+    x-apifox-folder: FlowTrace/管理/设备
+  - name: 管理-保留策略
+    description: flowtrace-admin —— 数据保留策略，scope=`trace:admin`
+    x-apifox-folder: FlowTrace/管理/保留策略
+  - name: 管理-重处理与死信
+    description: flowtrace-admin —— 重处理作业与死信批，scope=`trace:admin`
+    x-apifox-folder: FlowTrace/管理/重处理与死信
+  - name: 管理-审计
+    description: flowtrace-admin —— 审计日志查询，scope=`trace:admin`
+    x-apifox-folder: FlowTrace/管理/审计
+
+paths:
+  /v1/traces/batch:
+    post:
+      tags: [上报]
+      summary: 上报轨迹批次
+      operationId: uploadTraceBatch
+      description: |
+        端侧把本地队列中的轨迹点按批上报。请求体为 `TraceBatchRequest`（Protobuf，或 proto JSON 映射），
+        批头携带 Delta 基准值，批内点相对前一点做链式增量编码，坐标整数量化为 ×1e7。
+
+        **处理链**：身份头一致性校验 → 设备状态（非 ACTIVE 拒收）→ 解压/解码 → 字段校验 → 限流 →
+        批内折叠 → 幂等（`batchId`）→ 写 Kafka → 异步写 `trace_batch` → 响应。
+
+        **幂等**：`batchId`（UUIDv7）全局唯一，重复提交返回 `deduplicated=true` 并按成功处理。
+
+        **端侧语义**：`422` 为确定性失败，SDK **不重试**并整批丢弃；`429` 按 `Retry-After` 退避，
+        同时用 `details.nextUploadIntervalSec` 调整后续上报节奏（钳制 10..300s）。
+      parameters:
+        - $ref: '#/components/parameters/XUserId'
+        - $ref: '#/components/parameters/XDeviceId'
+        - name: Content-Encoding
+          in: header
+          required: false
+          description: 仅支持 `gzip`。有该头则解压（解压后 ≤2MB），无该头按明文处理。
+          schema:
+            type: string
+            enum: [gzip]
+        - name: Content-Length
+          in: header
+          required: false
+          description: 网关层限制 ≤ 262144 字节（256KB）。
+          schema:
+            type: integer
+      requestBody:
+        required: true
+        content:
+          application/x-protobuf:
+            schema:
+              type: string
+              format: binary
+            example: '<protobuf 二进制>'
+          application/json:
+            schema:
+              $ref: '#/components/schemas/TraceBatchRequest'
+            example:
+              header:
+                batchId: 018f3a2e-9c1b-7f3a-9a2e-6d1f8b0c4e21
+                schemaVersion: '1.0'
+                deviceId: dev-abc
+                userId: 'u-10001'
+                sessionId: 018f3a2e-9c1b-7f3a-9a2e-6d1f8b0c4e22
+                taskId: task-20261118-001
+                base:
+                  tsMs: 1763376000000
+                  latQ: 391234567
+                  lngQ: 1161234567
+                channel: CHANNEL_REALTIME
+                sdk:
+                  sdkVersion: 1.0.0
+                  appVersion: 3.2.1
+                  platform: android
+                  osVersion: '34'
+                  model: Pixel 8
+                clientTsMs: 1763376001500
+              points:
+                - dTs: 0
+                  dLat: 0
+                  dLng: 0
+                  accuracyCm: 800
+                  speedMps: 1.3
+                  bearingDeg: 45
+                  altitudeCm: 4500
+                  source: SOURCE_FUSED
+                  flags: 1
+                - dTs: 20000
+                  dLat: 130
+                  dLng: 210
+                  accuracyCm: 900
+                  speedMps: 1.4
+                  bearingDeg: 47
+                  source: SOURCE_GPS
+                  flags: 0
+      responses:
+        '200':
+          description: 批次已接受（或幂等命中）
+          headers:
+            X-FlowTrace-Trace-Id:
+              $ref: '#/components/headers/XFlowTraceTraceId'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/UploadBatchResponse'
+              example:
+                batchId: 018f3a2e-9c1b-7f3a-9a2e-6d1f8b0c4e21
+                accepted: 50
+                deduplicated: false
+                nextUploadIntervalSec: 30
+                serverTsMs: 1763376000000
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '413':
+          $ref: '#/components/responses/PayloadTooLarge'
+        '422':
+          description: |
+            确定性失败（编码/校验错误）。SDK 不重试、整批丢弃。
+            典型 code：`INVALID_GZIP` / `INVALID_PROTOBUF` / `INVALID_SCHEMA_VERSION` /
+            `TS_OUT_OF_WINDOW` / `INVALID_COORD` / `TS_NOT_SORTED` / `PROTOCOL_ERROR` / `VALIDATION_ERROR`。
+            `details.rejectedPoints` 尽力给出 `[{idx, reason}]`。
+          headers:
+            X-FlowTrace-Trace-Id:
+              $ref: '#/components/headers/XFlowTraceTraceId'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorEnvelope'
+              example:
+                code: TS_NOT_SORTED
+                message: 批内点时间戳未升序
+                data: null
+                traceId: 00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01
+                details:
+                  rejectedPoints:
+                    - idx: 12
+                      reason: TS_NOT_SORTED
+        '429':
+          $ref: '#/components/responses/RateLimited'
+        '500':
+          $ref: '#/components/responses/InternalError'
+
+  /v1/traces:
+    get:
+      tags: [查询]
+      summary: 查询轨迹点（默认简化）
+      operationId: listTraces
+      description: |
+        按 `(user_id, ts)` 索引查原始点，应用层 JTS 抽稀后返回 GeoJSON LineString 或 compact 三元组。
+
+        - `simplify=true`（默认）走缩放级别 LUT 简化，再按 `maxPoints` 等距抽取。
+        - `simplify=false` 时忽略 `zoom` / `maxPoints`，返回原始点（仍受 `limit` 分页约束）。
+        - 跨度约束：`end - start ≤ 7 天`。
+        - 上报成功后点可查延迟 ≤ 1 分钟；实时位置请用 `/v1/users/{userId}/location`。
+      parameters:
+        - $ref: '#/components/parameters/XUserId'
+        - name: userId
+          in: query
+          required: true
+          description: 用户 ID。普通用户须与 `X-User-Id` 一致；服务身份需网关放行 `trace:read:any`。
+          schema:
+            type: string
+          example: 'u-10001'
+        - $ref: '#/components/parameters/Start'
+        - $ref: '#/components/parameters/End'
+        - name: simplify
+          in: query
+          required: false
+          description: 是否简化（默认 true）。
+          schema:
+            type: boolean
+            default: true
+        - name: zoom
+          in: query
+          required: false
+          description: 地图缩放级别 0..21，默认 15。`simplify=false` 时忽略。
+          schema:
+            type: integer
+            minimum: 0
+            maximum: 21
+            default: 15
+        - name: maxPoints
+          in: query
+          required: false
+          description: 简化后目标点数上限，超出则等距抽取。默认 2000。`simplify=false` 时忽略。
+          schema:
+            type: integer
+            default: 2000
+        - name: format
+          in: query
+          required: false
+          description: 输出格式。`geojson`=LineString + 时间戳数组；`compact`=`[tsMs, latE7, lngE7]` 整数三元组（省流量）。
+          schema:
+            type: string
+            enum: [geojson, compact]
+            default: geojson
+        - name: limit
+          in: query
+          required: false
+          description: 分页大小，默认 2000，上限 5000。
+          schema:
+            type: integer
+            default: 2000
+            maximum: 5000
+        - $ref: '#/components/parameters/Cursor'
+      responses:
+        '200':
+          description: 轨迹点（格式由 `format` 决定）
+          headers:
+            X-FlowTrace-Trace-Id:
+              $ref: '#/components/headers/XFlowTraceTraceId'
+            X-FlowTrace-Degraded:
+              $ref: '#/components/headers/XFlowTraceDegraded'
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - $ref: '#/components/schemas/TraceQueryGeoJsonResponse'
+                  - $ref: '#/components/schemas/TraceQueryCompactResponse'
+                discriminator:
+                  propertyName: format
+                  mapping:
+                    geojson: '#/components/schemas/TraceQueryGeoJsonResponse'
+                    compact: '#/components/schemas/TraceQueryCompactResponse'
+              examples:
+                geojson:
+                  value:
+                    userId: 'u-10001'
+                    start: '2026-11-17T00:00:00Z'
+                    end: '2026-11-18T00:00:00Z'
+                    simplify: true
+                    zoom: 15
+                    format: geojson
+                    geometry:
+                      type: LineString
+                      coordinates:
+                        - [116.1234567, 39.1234567]
+                        - [116.1234789, 39.1234891]
+                    timestampsMs: [1763376000000, 1763376020000]
+                    returnedPoints: 1820
+                    originalPoints: 9412
+                    nextCursor: bGltaXQ9MjAwMCZ0cz0xNzYz
+                    hasMore: false
+                compact:
+                  value:
+                    userId: 'u-10001'
+                    start: '2026-11-17T00:00:00Z'
+                    end: '2026-11-18T00:00:00Z'
+                    simplify: true
+                    zoom: 15
+                    format: compact
+                    points:
+                      - [1763376000000, 391234567, 1161234567]
+                      - [1763376020000, 391234891, 1161234789]
+                    returnedPoints: 2
+                    originalPoints: 2
+                    nextCursor: null
+                    hasMore: false
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '500':
+          $ref: '#/components/responses/InternalError'
+
+  /v1/traces/playback:
+    get:
+      tags: [查询]
+      summary: 轨迹回放取点
+      operationId: playbackTrace
+      description: |
+        等价于 `/v1/traces` 的简化管道 + 回放专用 LUT，固定返回 compact 点列；
+        `withAttrs=true` 时每点附 `speed` / `bearing`。
+        跨度约束：`end - start ≤ 24h`。
+      parameters:
+        - $ref: '#/components/parameters/XUserId'
+        - $ref: '#/components/parameters/UserIdRequired'
+        - $ref: '#/components/parameters/Start'
+        - $ref: '#/components/parameters/End'
+        - name: zoom
+          in: query
+          required: false
+          description: 地图缩放级别，默认 15。
+          schema:
+            type: integer
+            default: 15
+        - name: maxPoints
+          in: query
+          required: false
+          description: 回放点数上限，默认 500。
+          schema:
+            type: integer
+            default: 500
+        - name: withAttrs
+          in: query
+          required: false
+          description: 是否附带速度/航向，默认 false。
+          schema:
+            type: boolean
+            default: false
+      responses:
+        '200':
+          description: 回放点列
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PlaybackResponse'
+              example:
+                userId: 'u-10001'
+                start: '2026-11-17T00:00:00Z'
+                end: '2026-11-18T00:00:00Z'
+                zoom: 15
+                withAttrs: true
+                points:
+                  - [1763376000000, 391234567, 1161234567, 1.3, 45]
+                  - [1763376020000, 391234891, 1161234789, 1.4, 47]
+                returnedPoints: 2
+                originalPoints: 3421
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '500':
+          $ref: '#/components/responses/InternalError'
+
+  /v1/traces/distance:
+    get:
+      tags: [查询]
+      summary: 查询里程
+      operationId: getTraceDistance
+      description: |
+        口径：优先按轨迹段求和（`kind=MOVE`）；范围内存在 `status=OPEN` 段或缺失段（早期数据）时，
+        回退为原始点逐段 haversine 计算，此时 `source="points"` 且响应头 `X-FlowTrace-Degraded: true`。
+        跨度约束：`end - start ≤ 31 天`。
+      parameters:
+        - $ref: '#/components/parameters/XUserId'
+        - $ref: '#/components/parameters/UserIdRequired'
+        - $ref: '#/components/parameters/Start'
+        - $ref: '#/components/parameters/End'
+        - name: byMode
+          in: query
+          required: false
+          description: 是否按出行模式分组（WALK / BIKE / VEHICLE），默认 true。
+          schema:
+            type: boolean
+            default: true
+      responses:
+        '200':
+          description: 里程结果
+          headers:
+            X-FlowTrace-Degraded:
+              $ref: '#/components/headers/XFlowTraceDegraded'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/DistanceResponse'
+              example:
+                totalM: 18342.7
+                byMode:
+                  WALK: 4213.5
+                  VEHICLE: 14129.2
+                source: segments
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '500':
+          $ref: '#/components/responses/InternalError'
+
+  /v1/trace-segments:
+    get:
+      tags: [查询]
+      summary: 查询轨迹段与停留点
+      operationId: listTraceSegments
+      description: |
+        返回由异步处理管道产出的轨迹段（MOVE）与停留点（STAY）。`geometry` 以 WKT 或 GeoJSON 文本返回，
+        空间计算已在上游完成，查询侧不做地理函数运算。
+
+        - `status=OPEN` 的段边界可能随后续点变化（水位机制）；`FINALIZED` 段不再变化。
+        - 巡检业务通过 `sessionId` / `taskId` 关联轨迹，不侵入上报主链路。
+        - 跨度约束：`end - start ≤ 31 天`。
+      parameters:
+        - $ref: '#/components/parameters/XUserId'
+        - $ref: '#/components/parameters/UserIdRequired'
+        - $ref: '#/components/parameters/Start'
+        - $ref: '#/components/parameters/End'
+        - name: kind
+          in: query
+          required: false
+          description: 段类型过滤，默认 all。
+          schema:
+            type: string
+            enum: [move, stay, all]
+            default: all
+        - name: sessionId
+          in: query
+          required: false
+          description: 采集会话 ID 过滤。
+          schema:
+            type: string
+        - name: taskId
+          in: query
+          required: false
+          description: 业务任务 ID 过滤。
+          schema:
+            type: string
+        - name: format
+          in: query
+          required: false
+          description: geometry 序列化格式，默认 wkt。
+          schema:
+            type: string
+            enum: [wkt, geojson]
+            default: wkt
+        - name: limit
+          in: query
+          required: false
+          description: 分页大小，默认 500。
+          schema:
+            type: integer
+            default: 500
+        - $ref: '#/components/parameters/Cursor'
+      responses:
+        '200':
+          description: 轨迹段列表
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/TraceSegmentsResponse'
+              example:
+                segments:
+                  - segmentId: 9af0c1d2
+                    kind: MOVE
+                    moveMode: WALK
+                    startTsMs: 1763376000000
+                    endTsMs: 1763379600000
+                    durationSec: 3600
+                    pointCount: 612
+                    distanceM: 4213.5
+                    geometry: LINESTRING(116.1234567 39.1234567, 116.1244567 39.1244567)
+                    bbox:
+                      minLat: 39.12
+                      minLng: 116.12
+                      maxLat: 39.13
+                      maxLng: 116.14
+                    status: FINALIZED
+                  - segmentId: 5c31e4f6
+                    kind: STAY
+                    startTsMs: 1763379600000
+                    endTsMs: 1763381400000
+                    durationSec: 1800
+                    pointCount: 4
+                    distanceM: 0
+                    geometry: POINT(116.125 39.125)
+                    stayLat: 39.125
+                    stayLng: 116.125
+                    status: FINALIZED
+                nextCursor: null
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '500':
+          $ref: '#/components/responses/InternalError'
+
+  /v1/users/online:
+    get:
+      tags: [实时位置]
+      summary: 查询在线用户清单
+      operationId: listOnlineUsers
+      description: |
+        返回最近 `onlineWindowMs`（默认 10min）内有位置上报的用户清单。
+        **scope=`trace:admin`**：跨用户枚举，普通 `trace:read` 不得访问。
+
+        在线判定：`lastSeenMs ∈ [now - onlineWindowMs, now]`，`lastSeenMs` 为服务端写入最新位置缓存的时刻。
+        该窗口与 `GET /v1/users/{userId}/location` 的 `stale`（5min）相互独立——清单中的用户其 `/location`
+        可能返回 `stale=true`，客户端按 `lastSeenMs` 自行判断新鲜度。
+
+        按 `lastSeenMs` 倒序、同毫秒按 `userId` 字符串倒序；游标分页。
+        `includeLocation=true` 时附精简坐标（×1e7 整数），默认关闭以控制响应体与隐私暴露面。
+        实时视图，分页边界随上报/淘汰变化，不保证跨页快照一致；空清单返回 200 + 空数组（非 404）。
+      parameters:
+        - $ref: '#/components/parameters/XUserId'
+        - name: includeLocation
+          in: query
+          required: false
+          description: 是否附 `position`（latE7/lngE7 ×1e7 整数坐标）。默认 false。
+          schema:
+            type: boolean
+            default: false
+        - name: limit
+          in: query
+          required: false
+          description: 每页条数，1..1000。
+          schema:
+            type: integer
+            default: 100
+            minimum: 1
+            maximum: 1000
+        - $ref: '#/components/parameters/Cursor'
+      responses:
+        '200':
+          description: 在线用户清单
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/OnlineUserListResponse'
+              example:
+                users:
+                  - userId: 'u-10001'
+                    deviceId: dev-abc
+                    lastSeenMs: 1763375999900
+                  - userId: 'u-10002'
+                    deviceId: dev-xyz
+                    lastSeenMs: 1763375950000
+                    position:
+                      tsMs: 1763375949123
+                      latE7: 391234567
+                      lngE7: 1161234567
+                      accuracyCm: 800
+                      speedMps: 1.3
+                      bearingDeg: 45
+                totalOnline: 18432
+                onlineWindowMs: 600000
+                serverTsMs: 1763376000000
+                nextCursor: eyJ0IjoxNzYzMzc1OTk5OTAwLCJ1IjoiMTAwMDEifQ
+                hasMore: true
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '500':
+          $ref: '#/components/responses/InternalError'
+
+  /v1/users/{userId}/location:
+    get:
+      tags: [实时位置]
+      summary: 查询用户最新位置
+      operationId: getLatestLocation
+      description: |
+        读取 Redis 最新位置缓存，秒级新鲜度。无数据返回 `404 NOT_FOUND`。
+
+        `stale = updatedAt 距服务端当前时间 > 5 分钟`（`STALE_MS=300000`），前端应据此降级展示。
+      parameters:
+        - $ref: '#/components/parameters/XUserId'
+        - name: userId
+          in: path
+          required: true
+          description: 用户 ID。
+          schema:
+            type: string
+          example: 'u-10001'
+      responses:
+        '200':
+          description: 最新位置
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/LatestLocationResponse'
+              example:
+                userId: 'u-10001'
+                deviceId: dev-abc
+                tsMs: 1763375999123
+                lat: 39.1234567
+                lng: 116.1234567
+                accuracyCm: 800
+                speedMps: 1.3
+                bearingDeg: 45
+                updatedAtMs: 1763375999900
+                stale: false
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '500':
+          $ref: '#/components/responses/InternalError'
+
+  /v1/users/{userId}/traces:
+    delete:
+      tags: [删除与作业]
+      summary: 删除用户轨迹（隐私撤回）
+      operationId: deleteUserTraces
+      description: |
+        异步删除用户轨迹，返回作业 ID。执行覆盖全部存储：`trace_point` / `trace_segment` /
+        `trace_batch` / Parquet 冷数据 / Redis 最新位置。
+
+        - `start` / `end` 可选，缺省为全量删除；`end` 独占。
+        - **幂等**：同用户已存在运行中作业时直接返回该 `jobId`。
+        - 作业进行中数据逐步消失，不保证原子；完成后 7 天内 Parquet 副本清理完毕。
+      parameters:
+        - $ref: '#/components/parameters/XUserId'
+        - name: userId
+          in: path
+          required: true
+          description: 用户 ID。
+          schema:
+            type: string
+          example: 'u-10001'
+        - name: start
+          in: query
+          required: false
+          description: 删除区间起点（含），ISO-8601 UTC。缺省表示不设下界。
+          schema:
+            type: string
+            format: date-time
+        - name: end
+          in: query
+          required: false
+          description: 删除区间终点（**独占**），ISO-8601 UTC。缺省表示不设上界。
+          schema:
+            type: string
+            format: date-time
+      responses:
+        '202':
+          description: 作业已入队（或命中已有运行中作业）
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/JobAccepted'
+              example:
+                jobId: j-01J9F3K2
+                status: QUEUED
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '500':
+          $ref: '#/components/responses/InternalError'
+
+  /v1/jobs/{jobId}:
+    get:
+      tags: [删除与作业]
+      summary: 查询异步作业状态
+      operationId: getJob
+      description: |
+        查询删除 / 重处理 / 归档作业进度。`type` 取值 `USER_TRACES_DELETE` / `REPROCESS` / `ARCHIVE_RUN`；
+        `status` 取值 `QUEUED` / `RUNNING` / `DONE` / `FAILED`（FAILED 可重跑）。
+      parameters:
+        - $ref: '#/components/parameters/XUserId'
+        - name: jobId
+          in: path
+          required: true
+          description: 作业 ID。
+          schema:
+            type: string
+          example: j-01J9F3K2
+      responses:
+        '200':
+          description: 作业状态
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/JobStatus'
+              example:
+                jobId: j-01J9F3K2
+                type: USER_TRACES_DELETE
+                status: RUNNING
+                progress:
+                  totalPartitions: 30
+                  donePartitions: 12
+                  deletedPoints: 1284503
+                createdAtMs: 1763376000000
+                finishedAtMs: null
+                error: null
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '500':
+          $ref: '#/components/responses/InternalError'
+
+  /v1/admin/devices:
+    get:
+      tags: [管理-设备]
+      summary: 设备列表
+      operationId: listDevices
+      description: 游标分页查询设备。
+      parameters:
+        - $ref: '#/components/parameters/XUserId'
+        - name: userId
+          in: query
+          required: false
+          description: 按用户过滤。
+          schema:
+            type: string
+        - name: status
+          in: query
+          required: false
+          description: 按设备状态过滤。
+          schema:
+            type: string
+            enum: [ACTIVE, DEGRADED, SUSPENDED, DISABLED]
+        - $ref: '#/components/parameters/Cursor'
+      responses:
+        '200':
+          description: 设备列表
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/DeviceListResponse'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '500':
+          $ref: '#/components/responses/InternalError'
+    post:
+      tags: [管理-设备]
+      summary: 预注册设备
+      operationId: registerDevice
+      description: |
+        可选流程。未注册设备首次合法上报会自动注册为 `ACTIVE`，因此只有需要提前绑定
+        或在首报前控制状态时才调用本接口。
+      parameters:
+        - $ref: '#/components/parameters/XUserId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/RegisterDeviceRequest'
+            example:
+              deviceId: dev-abc
+              userId: 'u-10001'
+              platform: android
+      responses:
+        '200':
+          description: 注册成功
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Device'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '500':
+          $ref: '#/components/responses/InternalError'
+
+  /v1/admin/devices/{deviceId}:
+    patch:
+      tags: [管理-设备]
+      summary: 变更设备状态
+      operationId: updateDeviceStatus
+      description: |
+        `SUSPENDED` / `DISABLED` 后上报立即拒收（设备状态缓存 TTL 60s，最迟 1 分钟内生效）；
+        恢复用 `ACTIVE`。`DEGRADED` 由限流自动降级产生，也可手工设置。
+      parameters:
+        - $ref: '#/components/parameters/XUserId'
+        - name: deviceId
+          in: path
+          required: true
+          description: 设备 ID。
+          schema:
+            type: string
+          example: dev-abc
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/UpdateDeviceStatusRequest'
+            example:
+              status: SUSPENDED
+      responses:
+        '200':
+          description: 更新后的设备
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Device'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '500':
+          $ref: '#/components/responses/InternalError'
+
+  /v1/admin/retention-policies:
+    get:
+      tags: [管理-保留策略]
+      summary: 查询保留策略列表
+      operationId: listRetentionPolicies
+      description: 返回 GLOBAL 策略与各 USER 覆盖策略（USER 优先于 GLOBAL）。
+      parameters:
+        - $ref: '#/components/parameters/XUserId'
+      responses:
+        '200':
+          description: 策略列表
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RetentionPolicyListResponse'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '500':
+          $ref: '#/components/responses/InternalError'
+    put:
+      tags: [管理-保留策略]
+      summary: 创建或更新保留策略
+      operationId: upsertRetentionPolicy
+      description: |
+        `scopeType=GLOBAL` 时 `userId` 必须为空；`scopeType=USER` 时 `userId` 必填。
+        请求与响应同结构。
+      parameters:
+        - $ref: '#/components/parameters/XUserId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/UpsertRetentionPolicyRequest'
+            example:
+              scopeType: USER
+              userId: 'u-10001'
+              hotPointDays: 60
+              segmentHotDays: 365
+              archiveEnabled: true
+              archiveKeepDays: 730
+      responses:
+        '200':
+          description: 保存后的策略
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RetentionPolicy'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '500':
+          $ref: '#/components/responses/InternalError'
+
+  /v1/admin/reprocess:
+    post:
+      tags: [管理-重处理与死信]
+      summary: 触发重处理作业
+      operationId: reprocess
+      description: |
+        两种模式（由 `type` 区分）：
+
+        - `user-day`：按 `userId` + `day` 重算轨迹段（写 `dirty_day`，来源 `MANUAL`）。需填 `userId`、`day`。
+        - `dlq`：重投指定死信批次。需填 `batchIds`。
+
+        返回 `jobId`，可用 `GET /v1/jobs/{jobId}` 跟踪进度。
+      parameters:
+        - $ref: '#/components/parameters/XUserId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ReprocessRequest'
+            examples:
+              userDay:
+                summary: 按用户+天重算
+                value:
+                  type: user-day
+                  userId: 'u-10001'
+                  day: '2026-11-17'
+              dlq:
+                summary: 重投死信批次
+                value:
+                  type: dlq
+                  batchIds:
+                    - 018f3a2e-9c1b-7f3a-9a2e-6d1f8b0c4e21
+      responses:
+        '202':
+          description: 作业已入队
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/JobAccepted'
+              example:
+                jobId: j-01J9F3K3
+                status: QUEUED
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '500':
+          $ref: '#/components/responses/InternalError'
+
+  /v1/admin/dlq/batches:
+    get:
+      tags: [管理-重处理与死信]
+      summary: 查询死信批列表
+      operationId: listDlqBatches
+      description: 返回进入死信的批次（批 ID、设备、错误原因、时间），用于定位后走 `reprocess type=dlq` 重投。
+      parameters:
+        - $ref: '#/components/parameters/XUserId'
+        - $ref: '#/components/parameters/Cursor'
+        - name: reason
+          in: query
+          required: false
+          description: 按死信原因过滤（如 `INVALID_PROTOBUF`、`PROCESSOR_ERROR`）。
+          schema:
+            type: string
+      responses:
+        '200':
+          description: 死信批列表
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/DlqBatchListResponse'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '500':
+          $ref: '#/components/responses/InternalError'
+
+  /v1/admin/audit:
+    get:
+      tags: [管理-审计]
+      summary: 查询审计日志
+      operationId: listAuditLogs
+      description: |
+        审计动作：`USER_TRACES_DELETE` / `DEVICE_DISABLE` / `POLICY_UPDATE` / `REPROCESS` /
+        `PARTITION_DROP` / `ARCHIVE_RUN` / `DLQ_REPLAY`。日志按月分区，游标分页。
+      parameters:
+        - $ref: '#/components/parameters/XUserId'
+        - name: actor
+          in: query
+          required: false
+          description: 操作者过滤。
+          schema:
+            type: string
+        - name: action
+          in: query
+          required: false
+          description: 动作类型过滤。
+          schema:
+            type: string
+            enum:
+              - USER_TRACES_DELETE
+              - DEVICE_DISABLE
+              - POLICY_UPDATE
+              - REPROCESS
+              - PARTITION_DROP
+              - ARCHIVE_RUN
+              - DLQ_REPLAY
+        - name: start
+          in: query
+          required: false
+          description: 起始时间（含），ISO-8601 UTC。
+          schema:
+            type: string
+            format: date-time
+        - name: end
+          in: query
+          required: false
+          description: 结束时间（独占），ISO-8601 UTC。
+          schema:
+            type: string
+            format: date-time
+        - $ref: '#/components/parameters/Cursor'
+      responses:
+        '200':
+          description: 审计日志列表
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AuditLogListResponse'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '500':
+          $ref: '#/components/responses/InternalError'
+
+components:
+
+  securitySchemes:
+    bearerAuth:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT
+      description: |
+        网关校验的 RS256 JWT，claims 含 `sub`（用户 ID）、`did`（设备 ID）、`scope`，`exp ≤ 24h`。
+        网关验证后剥离客户端同名头并注入 `X-User-Id` / `X-Device-Id`，后端不解析 JWT。
+        本地直连后端时鉴权链可关闭，但仍需手工提供两个身份头。
+
+  parameters:
+    XUserId:
+      name: X-User-Id
+      in: header
+      required: false
+      description: 网关注入的用户 ID（= JWT `sub`）。本地直连调试必填。
+      schema:
+        type: string
+      example: 'u-10001'
+    XDeviceId:
+      name: X-Device-Id
+      in: header
+      required: false
+      description: 网关注入的设备 ID（= JWT `did`）。上报时须与 body `header.deviceId` 一致，否则 403。
+      schema:
+        type: string
+      example: dev-abc
+    UserIdRequired:
+      name: userId
+      in: query
+      required: true
+      description: 用户 ID。普通用户须与 `X-User-Id` 一致；服务身份需网关放行 `trace:read:any`。
+      schema:
+        type: string
+      example: 'u-10001'
+    Start:
+      name: start
+      in: query
+      required: true
+      description: 区间起点（含），ISO-8601 UTC。
+      schema:
+        type: string
+        format: date-time
+      example: '2026-11-17T00:00:00Z'
+    End:
+      name: end
+      in: query
+      required: true
+      description: 区间终点（**独占**），ISO-8601 UTC。
+      schema:
+        type: string
+        format: date-time
+      example: '2026-11-18T00:00:00Z'
+    Cursor:
+      name: cursor
+      in: query
+      required: false
+      description: 分页游标，取自上一页响应的 `nextCursor`（不透明串，勿手工构造）。
+      schema:
+        type: string
+
+  headers:
+    XFlowTraceTraceId:
+      description: 链路追踪 ID（W3C traceparent 派生），与错误体 `traceId` 同值。
+      schema:
+        type: string
+    XFlowTraceDegraded:
+      description: 为 `true` 时表示本次结果走了降级路径（如里程回退为原始点计算）。
+      schema:
+        type: boolean
+
+  responses:
+    BadRequest:
+      description: 参数错误（code=`VALIDATION_ERROR`）
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorEnvelope'
+          example:
+            code: VALIDATION_ERROR
+            message: 参数 end 早于 start
+            data: null
+            traceId: 00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01
+    Unauthorized:
+      description: 未认证或 token 失效（code=`UNAUTHORIZED`）
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorEnvelope'
+          example:
+            code: UNAUTHORIZED
+            message: 缺少有效的 Authorization
+            data: null
+    Forbidden:
+      description: |
+        无权限或身份不一致（code=`FORBIDDEN` / `DEVICE_DISABLED`）。
+        上报时 `X-Device-Id` ≠ body `deviceId`、`X-User-Id` ≠ body `userId`，或设备非 `ACTIVE`。
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorEnvelope'
+          example:
+            code: FORBIDDEN
+            message: 身份头与请求体不一致
+            data: null
+    NotFound:
+      description: 资源不存在（code=`NOT_FOUND`）
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorEnvelope'
+          example:
+            code: NOT_FOUND
+            message: 无该用户的最新位置缓存
+            data: null
+    Conflict:
+      description: 资源冲突（code=`CONFLICT`）
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorEnvelope'
+          example:
+            code: CONFLICT
+            message: 设备已存在且绑定其他用户
+            data: null
+    PayloadTooLarge:
+      description: 载荷超限（code=`PAYLOAD_TOO_LARGE`，解压后 >2MB 或 >256KB 上限）
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorEnvelope'
+    RateLimited:
+      description: |
+        限流（code=`RATE_LIMITED`）。响应带 `Retry-After` 头，
+        `details.nextUploadIntervalSec` 供端侧调整上报节奏（此处为 300）。
+      headers:
+        Retry-After:
+          description: 建议重试等待秒数。
+          schema:
+            type: integer
+        X-FlowTrace-Trace-Id:
+          $ref: '#/components/headers/XFlowTraceTraceId'
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorEnvelope'
+          example:
+            code: RATE_LIMITED
+            message: 设备批次数超限
+            data: null
+            retryAfterSec: 60
+            traceId: 00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01
+            details:
+              nextUploadIntervalSec: 300
+    InternalError:
+      description: 服务端错误（code=`INTERNAL`）
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorEnvelope'
+          example:
+            code: INTERNAL
+            message: 内部错误
+            data: null
+
+  schemas:
+
+    # ---------- 通用 ----------
+    ApiEnvelope:
+      type: object
+      description: 所有 2xx 响应的统一信封；业务 DTO 在 `data`。
+      required: [code, message]
+      properties:
+        code:
+          type: string
+          enum: [OK]
+        message:
+          type: string
+          example: ok
+        data:
+          type: object
+          nullable: true
+          description: 业务 DTO；各接口 schema / example 描述该字段内容。
+        traceId:
+          type: string
+          description: 与响应头 `X-FlowTrace-Trace-Id` 同值。
+        retryAfterSec:
+          type: integer
+          description: 仅限流类响应出现。
+        details:
+          type: object
+          additionalProperties: true
+
+    ErrorEnvelope:
+      type: object
+      description: 失败响应信封；`data` 恒为 null，`code` 为错误码。
+      required: [code, message]
+      properties:
+        code:
+          type: string
+          description: 错误码全集见 `docs/design/04-api.md` §1.4。
+          enum:
+            - UNAUTHORIZED
+            - FORBIDDEN
+            - DEVICE_DISABLED
+            - INVALID_GZIP
+            - INVALID_PROTOBUF
+            - INVALID_SCHEMA_VERSION
+            - TS_OUT_OF_WINDOW
+            - INVALID_COORD
+            - TS_NOT_SORTED
+            - PROTOCOL_ERROR
+            - PAYLOAD_TOO_LARGE
+            - RATE_LIMITED
+            - NOT_FOUND
+            - VALIDATION_ERROR
+            - CONFLICT
+            - INTERNAL
+        message:
+          type: string
+          description: 面向人的简短说明（不含敏感信息）。
+        data:
+          type: object
+          nullable: true
+          description: 失败时恒为 null。
+        traceId:
+          type: string
+          description: 与响应头 `X-FlowTrace-Trace-Id` 同值。
+        retryAfterSec:
+          type: integer
+          description: 限流类错误的建议重试秒数。
+        details:
+          type: object
+          additionalProperties: true
+          description: |
+            结构化补充信息。常见键：
+            `nextUploadIntervalSec`（限流时下发的端侧上报间隔）、
+            `rejectedPoints`（`[{idx, reason}]`，422 时尽力给出）。
+
+    # ---------- 上报 ----------
+    TraceBatchRequest:
+      type: object
+      description: |
+        上报批次（`proto/trace.proto` 的 `TraceBatchRequest` 的 proto3 JSON 映射）。
+        批内点相对前一点做链式增量（`cur = prev + delta`，`prev₀ = header.base`）；
+        首点的 `dTs/dLat/dLng` 为 0（proto3 默认值可省略）。点数 1..500，按 ts 升序。
+      required: [header]
+      properties:
+        header:
+          $ref: '#/components/schemas/TraceBatchHeader'
+        points:
+          type: array
+          description: 批内点（链式增量）。
+          minItems: 0
+          maxItems: 500
+          items:
+            $ref: '#/components/schemas/TracePointDelta'
+
+    TraceBatchHeader:
+      type: object
+      required: [batchId, schemaVersion, deviceId, userId, base, channel, sdk, clientTsMs]
+      properties:
+        batchId:
+          type: string
+          description: UUIDv7，全局唯一，**幂等键**。
+          example: 018f3a2e-9c1b-7f3a-9a2e-6d1f8b0c4e21
+        schemaVersion:
+          type: string
+          description: 协议版本，当前 `1.0`。主版本不同拒收，次版本不同接受。
+          example: '1.0'
+        deviceId:
+          type: string
+          description: 设备 ID，必须与 token `did` / `X-Device-Id` 一致。
+          example: dev-abc
+        userId:
+          type: string
+          description: 用户 ID，必须与 token `sub` / `X-User-Id` 一致。
+          example: 'u-10001'
+        sessionId:
+          type: string
+          description: 采集会话 ID（SDK `start()` 生成 UUIDv7）。
+          nullable: true
+        taskId:
+          type: string
+          description: 业务任务 ID，透传存储，不做语义校验。
+          nullable: true
+        base:
+          $ref: '#/components/schemas/GeoBase'
+        channel:
+          $ref: '#/components/schemas/Channel'
+        sdk:
+          $ref: '#/components/schemas/SdkInfo'
+        clientTsMs:
+          type: integer
+          format: int64
+          description: 端侧编码时刻，epoch 毫秒。
+          example: 1763376001500
+
+    GeoBase:
+      type: object
+      description: Delta 基准值 = 本批首点绝对值。坐标为整数量化（×1e7）。
+      required: [tsMs, latQ, lngQ]
+      properties:
+        tsMs:
+          type: integer
+          format: int64
+          description: epoch 毫秒。
+          example: 1763376000000
+        latQ:
+          type: integer
+          format: int32
+          description: 纬度 ×1e7，即 `round(度 × 10^7)`，范围 ±900000000。
+          example: 391234567
+        lngQ:
+          type: integer
+          format: int32
+          description: 经度 ×1e7，范围 ±1800000000。
+          example: 1161234567
+
+    TracePointDelta:
+      type: object
+      description: |
+        批内点，相对**前一点**的增量（首点基准为 `header.base`）。
+        全部字段可选：proto3 默认值（0）即增量为 0。
+      properties:
+        dTs:
+          type: integer
+          format: int64
+          description: 与上一点的时间差（毫秒）。首点为 0。
+          example: 20000
+        dLat:
+          type: integer
+          format: int32
+          description: 与上一点的 lat_q 差值。首点为 0。
+          example: 130
+        dLng:
+          type: integer
+          format: int32
+          description: 与上一点的 lng_q 差值。首点为 0。
+          example: 210
+        accuracyCm:
+          type: integer
+          format: int32
+          description: 定位精度 cm（68% 置信）。
+          example: 800
+        speedMps:
+          type: number
+          format: float
+          description: 速度 m/s。
+          example: 1.3
+        bearingDeg:
+          type: integer
+          format: int32
+          description: 航向 0..359。
+          example: 45
+        altitudeCm:
+          type: integer
+          format: int32
+          description: 海拔 cm（WGS84）。
+          example: 4500
+        source:
+          $ref: '#/components/schemas/LocationSource'
+        flags:
+          type: integer
+          format: uint32
+          description: |
+            点级标志位掩码（可组合）：
+            `0x01` 进入巡检点/围栏半径、`0x02` 离开半径、`0x04` 运动状态切换、
+            `0x08` 强制保留点、`0x10` 低电量模式采集。
+          example: 1
+
+    Channel:
+      type: string
+      description: |
+        上报通道。proto3 JSON 映射使用枚举名（也接受数字 1/2）。
+        - `CHANNEL_REALTIME`：实时通道，小批 ≤50 点，任意可用网络即发。
+        - `CHANNEL_BACKFILL`：补传通道，大批 ≤500 点，WiFi + 充电时上传。
+      enum: [CHANNEL_REALTIME, CHANNEL_BACKFILL]
+      example: CHANNEL_REALTIME
+
+    LocationSource:
+      type: string
+      description: 定位来源。缺省按 `SOURCE_FUSED` 处理。
+      enum: [SOURCE_GPS, SOURCE_NETWORK, SOURCE_FUSED, SOURCE_MANUAL]
+      example: SOURCE_FUSED
+
+    SdkInfo:
+      type: object
+      required: [sdkVersion, platform]
+      properties:
+        sdkVersion:
+          type: string
+          description: SDK 语义化版本。当前后端只接受 `1.0.0`。
+          example: 1.0.0
+        appVersion:
+          type: string
+          description: 宿主 App 版本。
+          example: 3.2.1
+        platform:
+          type: string
+          description: 平台。
+          enum: [android, ios]
+          example: android
+        osVersion:
+          type: string
+          description: 系统版本，如 `17.4` / `34`。
+          example: '34'
+        model:
+          type: string
+          description: 机型（可选）。
+          example: Pixel 8
+
+    UploadBatchResponse:
+      type: object
+      properties:
+        batchId:
+          type: string
+          description: 回显的批次 ID。
+          example: 018f3a2e-9c1b-7f3a-9a2e-6d1f8b0c4e21
+        accepted:
+          type: integer
+          description: 进入 Kafka 的点数（批内完全重复点已折叠，不计入）。
+          example: 50
+        deduplicated:
+          type: boolean
+          description: "`true` 表示 `batchId` 命中幂等、本次未重写 Kafka；SDK 按成功处理。"
+          example: false
+        nextUploadIntervalSec:
+          type: integer
+          description: |
+            服务端下发的下次上报间隔（秒），端侧钳制到 10..300。
+            无状态计算：运维覆盖值 > 限流比例（≥90% → 120s，≥70% → 60s）> 基础 30s；被限流时 300s。
+          example: 30
+        serverTsMs:
+          type: integer
+          format: int64
+          description: 服务端接收时间，可用于端侧时钟校正。
+          example: 1763376000000
+
+    # ---------- 查询 ----------
+    TraceQueryGeoJsonResponse:
+      type: object
+      required: [format]
+      properties:
+        userId:
+          type: string
+          example: 'u-10001'
+        start:
+          type: string
+          format: date-time
+        end:
+          type: string
+          format: date-time
+        simplify:
+          type: boolean
+        zoom:
+          type: integer
+        format:
+          type: string
+          enum: [geojson]
+        geometry:
+          type: object
+          description: GeoJSON `LineString`。坐标顺序为 `[lng, lat]`（十进制度 double）。
+          required: [type, coordinates]
+          properties:
+            type:
+              type: string
+              enum: [LineString]
+            coordinates:
+              type: array
+              items:
+                type: array
+                minItems: 2
+                maxItems: 2
+                items:
+                  type: number
+                  format: double
+        timestampsMs:
+          type: array
+          description: 与 `geometry.coordinates` 一一对应的 epoch 毫秒。
+          items:
+            type: integer
+            format: int64
+        returnedPoints:
+          type: integer
+        originalPoints:
+          type: integer
+        nextCursor:
+          type: string
+          nullable: true
+        hasMore:
+          type: boolean
+
+    TraceQueryCompactResponse:
+      type: object
+      required: [format]
+      properties:
+        userId:
+          type: string
+        start:
+          type: string
+          format: date-time
+        end:
+          type: string
+          format: date-time
+        simplify:
+          type: boolean
+        zoom:
+          type: integer
+        format:
+          type: string
+          enum: [compact]
+        points:
+          type: array
+          description: 三元组 `[tsMs, latE7, lngE7]`，客户端按 `/1e7` 还原坐标。
+          items:
+            type: array
+            minItems: 3
+            maxItems: 3
+            items:
+              type: integer
+              format: int64
+        returnedPoints:
+          type: integer
+        originalPoints:
+          type: integer
+        nextCursor:
+          type: string
+          nullable: true
+        hasMore:
+          type: boolean
+
+    PlaybackResponse:
+      type: object
+      properties:
+        userId:
+          type: string
+        start:
+          type: string
+          format: date-time
+        end:
+          type: string
+          format: date-time
+        zoom:
+          type: integer
+        withAttrs:
+          type: boolean
+        points:
+          type: array
+          description: |
+            `withAttrs=false`：`[tsMs, latE7, lngE7]`；
+            `withAttrs=true`：追加 `speedMps`、`bearingDeg` → `[tsMs, latE7, lngE7, speedMps, bearingDeg]`。
+          items:
+            type: array
+            minItems: 3
+            maxItems: 5
+            items:
+              type: number
+        returnedPoints:
+          type: integer
+        originalPoints:
+          type: integer
+
+    TraceSegmentsResponse:
+      type: object
+      properties:
+        segments:
+          type: array
+          items:
+            $ref: '#/components/schemas/TraceSegment'
+        nextCursor:
+          type: string
+          nullable: true
+
+    TraceSegment:
+      type: object
+      properties:
+        segmentId:
+          type: string
+        kind:
+          type: string
+          description: 段类型。
+          enum: [MOVE, STAY]
+        moveMode:
+          type: string
+          description: 出行模式（仅 MOVE 段）。
+          enum: [WALK, BIKE, VEHICLE]
+        startTsMs:
+          type: integer
+          format: int64
+        endTsMs:
+          type: integer
+          format: int64
+        durationSec:
+          type: integer
+        pointCount:
+          type: integer
+        distanceM:
+          type: number
+          format: double
+          description: 段里程（米）。STAY 段为 0。
+        geometry:
+          type: string
+          description: |
+            几何文本序列化。`format=wkt` 时为 WKT（`LINESTRING(...)` / `POINT(...)`）；
+            `format=geojson` 时为 GeoJSON 字符串。
+        bbox:
+          $ref: '#/components/schemas/BoundingBox'
+        stayLat:
+          type: number
+          format: double
+          description: 停留点纬度（仅 STAY 段）。
+        stayLng:
+          type: number
+          format: double
+          description: 停留点经度（仅 STAY 段）。
+        status:
+          type: string
+          description: |
+            `OPEN` 段边界可能随后续点变化（水位机制）；`FINALIZED` 段不再变化。
+          enum: [OPEN, FINALIZED]
+
+    BoundingBox:
+      type: object
+      properties:
+        minLat:
+          type: number
+          format: double
+        minLng:
+          type: number
+          format: double
+        maxLat:
+          type: number
+          format: double
+        maxLng:
+          type: number
+          format: double
+
+    DistanceResponse:
+      type: object
+      properties:
+        totalM:
+          type: number
+          format: double
+          description: 总里程（米）。
+          example: 18342.7
+        byMode:
+          type: object
+          description: 按出行模式分组的里程（米），`byMode=false` 时省略或为空。
+          additionalProperties:
+            type: number
+            format: double
+          example:
+            WALK: 4213.5
+            VEHICLE: 14129.2
+        source:
+          type: string
+          description: 计算口径。`segments`=段表求和；`points`=原始点逐段 haversine（降级）。
+          enum: [segments, points]
+
+    # ---------- 实时位置 ----------
+    OnlineUserListResponse:
+      type: object
+      properties:
+        users:
+          type: array
+          description: 本页在线用户，按 lastSeenMs 倒序；空清单为空数组。
+          items:
+            $ref: '#/components/schemas/OnlineUserItem'
+        totalOnline:
+          type: integer
+          format: int64
+          description: 在线窗口内用户总数，不受分页影响。
+          example: 18432
+        onlineWindowMs:
+          type: integer
+          format: int64
+          description: 本次判定使用的在线窗口（毫秒），与 stale 阈值相互独立。
+          example: 600000
+        serverTsMs:
+          type: integer
+          format: int64
+          description: 服务端生成响应的时刻，便于客户端计算 lastSeenMs 年龄。
+          example: 1763376000000
+        nextCursor:
+          type: string
+          nullable: true
+          description: 下一页游标；null 表示末页。
+        hasMore:
+          type: boolean
+          example: true
+
+    OnlineUserItem:
+      type: object
+      properties:
+        userId:
+          type: string
+          example: 'u-10001'
+        deviceId:
+          type: string
+          description: 产生最新位置的设备 ID。
+          example: dev-abc
+        lastSeenMs:
+          type: integer
+          format: int64
+          description: 服务端最近一次写入该用户最新位置的时刻（epoch 毫秒）。
+          example: 1763375999900
+        position:
+          allOf:
+            - $ref: '#/components/schemas/OnlinePosition'
+          description: 仅 includeLocation=true 时出现；默认省略。
+
+    OnlinePosition:
+      type: object
+      description: 与 /v1/traces 的 compact 格式一致，坐标为 ×1e7 整数，客户端除以 1e7 还原十进制度。
+      properties:
+        tsMs:
+          type: integer
+          format: int64
+          description: 定位点时间。
+        latE7:
+          type: integer
+          format: int64
+          example: 391234567
+        lngE7:
+          type: integer
+          format: int64
+          example: 1161234567
+        accuracyCm:
+          type: integer
+          example: 800
+        speedMps:
+          type: number
+          format: float
+          example: 1.3
+        bearingDeg:
+          type: number
+          format: float
+          example: 45
+
+    LatestLocationResponse:
+      type: object
+      properties:
+        userId:
+          type: string
+        deviceId:
+          type: string
+        tsMs:
+          type: integer
+          format: int64
+          description: 定位点时间。
+        lat:
+          type: number
+          format: double
+        lng:
+          type: number
+          format: double
+        accuracyCm:
+          type: integer
+        speedMps:
+          type: number
+          format: float
+        bearingDeg:
+          type: integer
+        updatedAtMs:
+          type: integer
+          format: int64
+          description: 服务端写入缓存的时间，用于 `stale` 判定。
+        stale:
+          type: boolean
+          description: "`updatedAt` 距服务端当前时间 > 5 分钟时为 `true`。"
+
+    # ---------- 作业 ----------
+    JobAccepted:
+      type: object
+      properties:
+        jobId:
+          type: string
+          example: j-01J9F3K2
+        status:
+          type: string
+          enum: [QUEUED, RUNNING, DONE, FAILED]
+          example: QUEUED
+
+    JobStatus:
+      type: object
+      properties:
+        jobId:
+          type: string
+        type:
+          type: string
+          enum: [USER_TRACES_DELETE, REPROCESS, ARCHIVE_RUN]
+        status:
+          type: string
+          description: "`FAILED` 可重跑。"
+          enum: [QUEUED, RUNNING, DONE, FAILED]
+        progress:
+          type: object
+          nullable: true
+          properties:
+            totalPartitions:
+              type: integer
+            donePartitions:
+              type: integer
+            deletedPoints:
+              type: integer
+              format: int64
+        createdAtMs:
+          type: integer
+          format: int64
+        finishedAtMs:
+          type: integer
+          format: int64
+          nullable: true
+        type: string
+        nullable: true
+
+    # ---------- 管理：设备 ----------
+    Device:
+      type: object
+      properties:
+        deviceId:
+          type: string
+        userId:
+          type: string
+        platform:
+          type: string
+          enum: [android, ios]
+        status:
+          type: string
+          description: |
+            `ACTIVE` 正常；`DEGRADED` 限流自动降级；`SUSPENDED` / `DISABLED` 上报拒收。
+          enum: [ACTIVE, DEGRADED, SUSPENDED, DISABLED]
+        appVersion:
+          type: string
+        sdkVersion:
+          type: string
+        osVersion:
+          type: string
+        model:
+          type: string
+        createdAtMs:
+          type: integer
+          format: int64
+        updatedAtMs:
+          type: integer
+          format: int64
+
+    DeviceListResponse:
+      type: object
+      properties:
+        devices:
+          type: array
+          items:
+            $ref: '#/components/schemas/Device'
+        nextCursor:
+          type: string
+          nullable: true
+
+    RegisterDeviceRequest:
+      type: object
+      required: [deviceId, userId, platform]
+      properties:
+        deviceId:
+          type: string
+          example: dev-abc
+        userId:
+          type: string
+          example: 'u-10001'
+        platform:
+          type: string
+          enum: [android, ios]
+          example: android
+
+    UpdateDeviceStatusRequest:
+      type: object
+      required: [status]
+      properties:
+        status:
+          type: string
+          enum: [ACTIVE, DEGRADED, SUSPENDED, DISABLED]
+          example: SUSPENDED
+
+    # ---------- 管理：保留策略 ----------
+    RetentionPolicy:
+      type: object
+      properties:
+        scopeType:
+          type: string
+          description: "`GLOBAL` 全局默认；`USER` 按用户覆盖（优先级高于 GLOBAL）。"
+          enum: [GLOBAL, USER]
+        userId:
+          type: string
+          nullable: true
+        hotPointDays:
+          type: integer
+          description: 原始点热数据保留天数。
+          example: 30
+        segmentHotDays:
+          type: integer
+          description: 轨迹段热数据保留天数。
+          example: 180
+        archiveEnabled:
+          type: boolean
+          description: 是否启用冷数据归档（Parquet → 对象存储）。
+          example: true
+        archiveKeepDays:
+          type: integer
+          description: 归档保留天数。
+          example: 365
+
+    UpsertRetentionPolicyRequest:
+      type: object
+      required: [scopeType]
+      properties:
+        scopeType:
+          type: string
+          enum: [GLOBAL, USER]
+        userId:
+          type: string
+          nullable: true
+          description: "`scopeType=USER` 时必填；`GLOBAL` 时留空。"
+        hotPointDays:
+          type: integer
+          default: 30
+        segmentHotDays:
+          type: integer
+          default: 180
+        archiveEnabled:
+          type: boolean
+          default: true
+        archiveKeepDays:
+          type: integer
+          default: 365
+
+    RetentionPolicyListResponse:
+      type: object
+      properties:
+        policies:
+          type: array
+          items:
+            $ref: '#/components/schemas/RetentionPolicy'
+
+    # ---------- 管理：重处理与死信 ----------
+    ReprocessRequest:
+      type: object
+      required: [type]
+      description: |
+        `type=user-day` 时填 `userId` + `day`；
+        `type=dlq` 时填 `batchIds`。
+      properties:
+        type:
+          type: string
+          enum: [user-day, dlq]
+        userId:
+          type: string
+          description: "`type=user-day` 时必填。"
+        day:
+          type: string
+          format: date
+          description: "`type=user-day` 时必填，UTC 日期（`YYYY-MM-DD`）。"
+          example: '2026-11-17'
+        batchIds:
+          type: array
+          description: "`type=dlq` 时必填，待重投的死信批次 ID。"
+          items:
+            type: string
+
+    DlqBatchListResponse:
+      type: object
+      properties:
+        batches:
+          type: array
+          items:
+            $ref: '#/components/schemas/DlqBatch'
+        nextCursor:
+          type: string
+          nullable: true
+
+    DlqBatch:
+      type: object
+      properties:
+        batchId:
+          type: string
+        deviceId:
+          type: string
+        userId:
+          type: string
+        reason:
+          type: string
+          description: 死信原因（如 `INVALID_PROTOBUF`、`PROCESSOR_ERROR`）。
+        message:
+          type: string
+        retryCount:
+          type: integer
+        failedAtMs:
+          type: integer
+          format: int64
+
+    # ---------- 管理：审计 ----------
+    AuditLogListResponse:
+      type: object
+      properties:
+        logs:
+          type: array
+          items:
+            $ref: '#/components/schemas/AuditLog'
+        nextCursor:
+          type: string
+          nullable: true
+
+    AuditLog:
+      type: object
+      properties:
+        id:
+          type: string
+        actor:
+          type: string
+          description: 操作者。
+        action:
+          type: string
+          enum:
+            - USER_TRACES_DELETE
+            - DEVICE_DISABLE
+            - POLICY_UPDATE
+            - REPROCESS
+            - PARTITION_DROP
+            - ARCHIVE_RUN
+            - DLQ_REPLAY
+        target:
+          type: string
+          description: 操作对象（userId / deviceId / jobId 等）。
+        detail:
+          type: object
+          additionalProperties: true
+        tsMs:
+          type: integer
+          format: int64
